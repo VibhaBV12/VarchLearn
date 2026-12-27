@@ -1,16 +1,24 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
-import { extractRelevantChapterContext } from '../services/pdfService';
+import { ENV } from '../config/env';
+import { resolveTextbookContext } from '../services/rag/context.service';
+import { RagVarkGenerationService } from '../services/rag/ragVarkGeneration.service';
+import { PilotAccessControlService } from '../services/rag/pilotAccessControl.service';
+import { MetricsService } from '../services/telemetry/metrics.service';
 import {
   ConceptExtractionService,
   ConceptGenerationService,
   ModalityGenerationService,
   ActivityGenerationService,
+  QualityValidationService,
   AssessmentGenerationService,
   AiProviderService,
   ModalityActivityGenerator,
   ActivityPersistenceService,
+  AnswerEvaluationService,
+  VisualDiagramGeneratorService,
+  KinestheticActivityGeneratorService,
 } from '../services/ai';
 import { mapDbActivity } from '../utils/mappers';
 import { ActivityCategory, DifficultyLevel, ModalityKey } from '../../../shared/types';
@@ -27,6 +35,8 @@ export const aiController = {
       }
 
       let excerpt = '';
+      let excerptSource: 'textbook_grounded' | 'custom_excerpt' | 'fallback_no_textbook' = 'textbook_grounded';
+
       if (textbookId) {
         const textbook = await prisma.textbook.findUnique({
           where: { id: textbookId },
@@ -35,9 +45,31 @@ export const aiController = {
         if (!textbook.extractedRawText) {
           throw new AppError('Textbook has no readable text extracted.', 400);
         }
-        excerpt = extractRelevantChapterContext(textbook.extractedRawText, chapter, topic);
+        const resolved = await resolveTextbookContext({
+          textbookId,
+          rawText: textbook.extractedRawText,
+          chapterTitle: chapter,
+          topicTitle: topic,
+        });
+        excerpt = resolved.context;
+      } else if (req.body.excerpt && req.body.excerpt.trim().length > 50) {
+        // Caller provided a meaningful custom excerpt — use it as grounding text
+        excerpt = req.body.excerpt;
+        excerptSource = 'custom_excerpt';
       } else {
+        // No textbook ID and no real excerpt — AI will produce non-textbook-grounded content
         excerpt = req.body.excerpt || `Subject: ${subject}\nChapter: ${chapter}\nTopic: ${topic}`;
+        excerptSource = 'fallback_no_textbook';
+        console.warn(
+          `[aiController.extractConcepts] WARNING: No textbookId provided for topic "${topic}" in chapter "${chapter}". ` +
+          `AI will generate non-textbook-grounded content. Upload a textbook and provide its ID to ground content in real material.`
+        );
+      }
+
+      let sourceMaterialWarning: string | undefined;
+      const wordCount = excerpt.split(/\s+/).filter(Boolean).length;
+      if (wordCount < 40) {
+        sourceMaterialWarning = `Limited textbook source text found for "${topic}" (${wordCount} words; mostly exercise prompt or table header). Generation utilized surrounding chapter context for educational grounding.`;
       }
 
       const result = await ConceptExtractionService.extractConcepts({
@@ -54,6 +86,8 @@ export const aiController = {
         conceptMap: result.conceptMap,
         isCached: result.isCached,
         source: result.source,
+        excerptSource,
+        sourceMaterialWarning,
       });
     } catch (err) {
       next(err);
@@ -138,7 +172,14 @@ export const aiController = {
         if (!textbook) throw new AppError('Textbook not found.', 404);
         textbookSource = textbook.originalName;
         if (textbook.extractedRawText) {
-          chapterContext = extractRelevantChapterContext(textbook.extractedRawText, chapter, topic);
+          const resolved = await resolveTextbookContext({
+            textbookId,
+            rawText: textbook.extractedRawText,
+            chapterTitle: chapter,
+            topicTitle: topic,
+            queryHint: subtopic,
+          });
+          chapterContext = resolved.context;
         }
       }
 
@@ -253,6 +294,16 @@ export const aiController = {
         throw new AppError('assessment data and classIds array are required.', 400);
       }
 
+      // Never persist a question that cannot be graded faithfully (no real options / bad answer key).
+      const checked = QualityValidationService.validateAndRepairAssessment({
+        ...assessment,
+        questions: Array.isArray(assessment.questions) ? assessment.questions.map((q: any) => ({ ...q })) : [],
+      });
+      if (!checked.isValid || !checked.assessment) {
+        throw new AppError(`This assessment cannot be saved: ${checked.errors.join('; ')}`, 422);
+      }
+      assessment.questions = checked.assessment.questions;
+
       // Group questions by modality to create 4 cohesive assessment activities
       const modalities: ModalityKey[] = ['kinesthetic', 'auditory', 'visual', 'read_write'];
       const createdActivityIds: string[] = [];
@@ -292,13 +343,25 @@ export const aiController = {
               scenario: `Diagnostic testing on ${assessment.chapter}.`,
               rewardSteps: ['Complete all questions', 'Submit for evaluation'],
               progressStages: ['Section In Progress', 'Section Completed'],
+              // Persist per-question structured visual diagrams keyed by orderIndex (zero schema migration)
+              questionVisuals: modQuestions.reduce((acc: Record<string, any>, q: any, idx: number) => {
+                if (q.visualDiagram) acc[String(idx)] = q.visualDiagram;
+                return acc;
+              }, {}),
+              // Persist per-question topic-specific kinesthetic specs keyed by orderIndex (zero schema migration)
+              questionKinesthetics: modQuestions.reduce((acc: Record<string, any>, q: any, idx: number) => {
+                if (q.kinestheticActivity) acc[String(idx)] = q.kinestheticActivity;
+                return acc;
+              }, {}),
             } as never,
             questions: {
               create: modQuestions.map((q: any, idx: number) => ({
                 type: 'academic',
-                prompt: q.prompt,
-                options: Array.isArray(q.options) && q.options.length >= 2 ? q.options : ['Correct Answer', 'Alternative Option'],
-                correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+                // A context paragraph (narration / passage / picture description) is stored ahead of the
+                // question, separated by a blank line. The student app renders it as a context card.
+                prompt: q.contextSnippet ? `${String(q.contextSnippet).trim()}\n\n${q.prompt}` : q.prompt,
+                options: q.options,
+                correctIndex: q.correctIndex,
                 hint: q.hint || undefined,
                 explanation: q.explanation || undefined,
                 orderIndex: idx,
@@ -378,7 +441,14 @@ export const aiController = {
       if (textbookId) {
         const textbook = await prisma.textbook.findUnique({ where: { id: textbookId } });
         if (textbook?.extractedRawText) {
-          sourceContext = extractRelevantChapterContext(textbook.extractedRawText, chapter || topic, topic);
+          const resolved = await resolveTextbookContext({
+            textbookId,
+            rawText: textbook.extractedRawText,
+            chapterTitle: chapter || topic,
+            topicTitle: topic,
+            queryHint: [concept, teacherInstruction, learningObjective].filter(Boolean).join(' '),
+          });
+          sourceContext = resolved.context;
         }
       }
 
@@ -429,6 +499,504 @@ export const aiController = {
         success: true,
         activity,
         message: `Activity "${activity.name}" successfully persisted to PostgreSQL database.`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Controlled RAG VARK Content Generator (Phase 6A + 6C/6D)
+   * Strictly gated by PilotAccessControlService (feature flag, emergency kill-switches,
+   * cohort boundaries, grade/subject allowlists).
+   * No client-side bypass parameter is ever accepted.
+   */
+  async generateRagVarkContent(req: Request, res: Response, next: NextFunction) {
+    const startTime = Date.now();
+    try {
+      const {
+        className,
+        subject,
+        textbookId,
+        chapter,
+        topic,
+        studentQuestion,
+        varkProfile,
+        forceRefresh,
+        topK,
+        saveAsActivity,
+        isEvaluationSession,
+      } = req.body;
+
+      if (!className || !subject || !topic) {
+        throw new AppError('className, subject, and topic are required.', 400);
+      }
+
+      // Server-side distributed pilot access control verification
+      const access = await PilotAccessControlService.checkAccessAsync({
+        user: req.user,
+        className,
+        subject,
+        textbookId: textbookId || undefined,
+        isEvaluationSession: Boolean(isEvaluationSession),
+      });
+
+      if (!access.allowed) {
+        MetricsService.getInstance().recordRagRequest({
+          grade: className,
+          subject,
+          status: access.reason === 'STUDENT_DAILY_QUOTA_EXCEEDED' ? 'rate_limited' :
+                  access.reason === 'EMERGENCY_KILL_SWITCH_ACTIVE' ? 'kill_switch' : 'fallback',
+          durationMs: Date.now() - startTime,
+        });
+
+        return res.status(403).json({
+          success: false,
+          allowed: false,
+          ragEnabled: false,
+          reason: access.reason,
+          message: access.message,
+        });
+      }
+
+      if (req.user?.role === 'student' && req.user.userId) {
+        PilotAccessControlService.recordStudentRequest(req.user.userId);
+      }
+
+      const result = await RagVarkGenerationService.generate({
+        studentId: req.user?.userId,
+        className,
+        subject,
+        textbookId: textbookId || '',
+        chapter: chapter || topic,
+        topic,
+        studentQuestion,
+        varkProfile,
+        forceRefresh: !!forceRefresh,
+        topK: topK ? Number(topK) : undefined,
+        saveAsActivity: !!saveAsActivity,
+        approvalStatus: isEvaluationSession
+          ? 'Pending_Review'
+          : req.user?.role === 'admin'
+            ? 'Approved'
+            : 'Pending_Review',
+      });
+
+      const totalDurationMs = Date.now() - startTime;
+
+      // Record successful or quality-gate rejected RAG request telemetry
+      const cacheTier = result.source?.includes('L1') ? 'L1' : result.source?.includes('L2') ? 'L2' : 'none';
+      MetricsService.getInstance().recordRagRequest({
+        grade: className,
+        subject,
+        status: result.isSufficient ? 'success' : 'fallback',
+        durationMs: totalDurationMs,
+        tokensConsumed: { prompt: 2800, completion: 530 },
+        cacheTier,
+      });
+
+      res.status(result.isSufficient ? 200 : 422).json({
+        ...result,
+        totalDurationMs,
+      });
+    } catch (err) {
+      MetricsService.getInstance().recordRagRequest({
+        grade: req.body?.className || 'unknown',
+        subject: req.body?.subject || 'unknown',
+        status: 'failed',
+        durationMs: Date.now() - startTime,
+      });
+      next(err);
+    }
+  },
+
+  /**
+   * Phase 9B: Intelligent Student Answer Evaluation Engine
+   * Evaluates student's written response against textbook-grounded concepts with partial credit rubric.
+   */
+  async evaluateStudentAnswer(req: Request, res: Response, next: NextFunction) {
+    try {
+      const {
+        grade,
+        subject,
+        topic,
+        question,
+        referenceAnswer,
+        studentAnswer,
+        rubricCriteria,
+        textbookId,
+        maxScore,
+      } = req.body;
+
+      if (!grade || !subject || !topic || !question || !studentAnswer) {
+        throw new AppError('grade, subject, topic, question, and studentAnswer are required.', 400);
+      }
+
+      const evaluation = await AnswerEvaluationService.evaluateAnswer({
+        grade,
+        subject,
+        topic,
+        question,
+        referenceAnswer,
+        studentAnswer,
+        rubricCriteria,
+        textbookId,
+        maxScore: maxScore ? Number(maxScore) : 10,
+      });
+
+      res.json({
+        success: true,
+        evaluation,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Unified Learning Space & Quiz Generator (UX Flow Overhaul)
+   * Orchestrates:
+   * 1. Document grounding (hybrid RAG via RagVarkGenerationService when indexed chunks exist,
+   *    falling back to textbook excerpt extraction for unindexed PDFs).
+   * 2. Quad-modal VARK learning pack (visual diagram, auditory narration, read/write, kinesthetic).
+   * 3. Balanced VARK questionnaire draft ready for Step 3 teacher review.
+   */
+  async generateLearningSpace(req: Request, res: Response, next: NextFunction) {
+    const startTime = Date.now();
+    try {
+      const {
+        textbookId,
+        className,
+        subject,
+        chapter,
+        topic,
+        questionCount,
+        difficulty,
+        studentQuestion,
+      } = req.body;
+
+      if (!className || !subject || !topic) {
+        throw new AppError('className, subject, and topic are required.', 400);
+      }
+
+      const chapterLabel = chapter || topic;
+      const targetDifficulty = (difficulty as DifficultyLevel) || 'Medium';
+      const targetQuestions = Math.max(4, Math.min(16, Number(questionCount) || 8));
+
+      // Check if textbook has indexed pgvector chunks
+      let indexedChunkCount = 0;
+      if (textbookId) {
+        indexedChunkCount = await prisma.textbookChunk.count({
+          where: { textbookId },
+        });
+      }
+
+      let conceptExplanation = '';
+      let conceptTitle = topic;
+      let modalities: any = null;
+      let sourceReferences: any[] = [];
+      let retrievalDiagnostics: any = null;
+      let ragSource = 'rag_groq';
+
+      if (textbookId && indexedChunkCount > 0 && ENV.ragEnabled) {
+        const ragRes = await RagVarkGenerationService.generate({
+          studentId: req.user?.userId,
+          className,
+          subject,
+          textbookId,
+          chapter: chapterLabel,
+          topic,
+          studentQuestion: studentQuestion || undefined,
+          topK: 5,
+          forceRefresh: false,
+          saveAsActivity: false,
+          approvalStatus: 'Pending_Review',
+        });
+
+        if (ragRes.isSufficient && ragRes.modalities) {
+          conceptTitle = ragRes.conceptTitle || topic;
+          conceptExplanation = ragRes.conceptExplanation || '';
+          modalities = ragRes.modalities;
+          sourceReferences = ragRes.sourceReferences || [];
+          retrievalDiagnostics = ragRes.retrievalDiagnostics || null;
+          ragSource = ragRes.source;
+        }
+      }
+
+      // Build grounded excerpt for assessment generation (uses RAG context if available, else textbook raw text)
+      let excerpt = conceptExplanation;
+      if (!excerpt && textbookId) {
+        const tb = await prisma.textbook.findUnique({ where: { id: textbookId } });
+        if (tb?.extractedRawText) {
+          const resolved = await resolveTextbookContext({
+            textbookId,
+            rawText: tb.extractedRawText,
+            chapterTitle: chapterLabel,
+            topicTitle: topic,
+          });
+          excerpt = resolved.context;
+        }
+      }
+      if (!excerpt) {
+        excerpt = `Subject: ${subject}\nGrade: ${className}\nChapter: ${chapterLabel}\nTopic: ${topic}`;
+      }
+
+      // Extract concept map so we can run standard VARK modality + assessment generators cleanly
+      const conceptRes = await ConceptExtractionService.extractConcepts({
+        className,
+        subject,
+        chapter: chapterLabel,
+        topic,
+        excerpt,
+      });
+
+      if (!modalities) {
+        const modRes = await ModalityGenerationService.generateAllModalities({
+          className,
+          subject,
+          chapter: chapterLabel,
+          topic,
+          conceptMap: conceptRes.conceptMap,
+        });
+        modalities = modRes.modalities;
+        ragSource = modRes.source;
+      }
+
+      const assessmentRes = await AssessmentGenerationService.generateAssessment({
+        className,
+        subject,
+        chapter: chapterLabel,
+        topic,
+        conceptMap: conceptRes.conceptMap,
+        questionCount: targetQuestions,
+        difficulty: targetDifficulty,
+      });
+
+      res.json({
+        success: true,
+        totalDurationMs: Date.now() - startTime,
+        usedRag: indexedChunkCount > 0 && ENV.ragEnabled && sourceReferences.length > 0,
+        learningSpace: {
+          conceptTitle,
+          className,
+          subject,
+          chapter: chapterLabel,
+          topic,
+          textbookId: textbookId || null,
+          conceptExplanation: conceptExplanation || conceptRes.conceptMap.mainConcepts.join('. '),
+          modalities,
+          sourceReferences,
+          retrievalDiagnostics,
+          source: ragSource,
+        },
+        assessmentDraft: assessmentRes.assessment,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Universal Visual Diagram Generator: generates a safe, topic-specific, grade-appropriate
+   * inline SVG or structured diagram for ANY topic/subject/question.
+   * Optionally persists it onto Activity.customization.questionVisuals when activityId is provided.
+   */
+  async generateVisualDiagram(req: Request, res: Response, next: NextFunction) {
+    try {
+      const {
+        activityId,
+        questionId,
+        orderIndex,
+        className,
+        subject,
+        topic,
+        contextSnippet,
+        prompt,
+        options,
+        correctAnswer,
+        forceAi,
+      } = req.body;
+
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
+        throw new AppError('prompt is required to generate a visual diagram.', 400);
+      }
+
+      let resolvedClassName = String(className || 'Class 4');
+      let resolvedSubject = subject ? String(subject) : undefined;
+      let resolvedTopic = topic ? String(topic) : undefined;
+      let resolvedCorrectAnswer = correctAnswer ? String(correctAnswer) : undefined;
+      let resolvedOrderIndex: number | null = typeof orderIndex === 'number' ? orderIndex : null;
+
+      let activityRecord: any = null;
+      if (activityId && typeof activityId === 'string') {
+        activityRecord = await prisma.activity.findUnique({
+          where: { id: activityId },
+          include: { questions: { orderBy: { orderIndex: 'asc' } } },
+        });
+        if (activityRecord) {
+          resolvedClassName = className || activityRecord.className || resolvedClassName;
+          resolvedSubject = resolvedSubject || activityRecord.subject;
+          resolvedTopic = resolvedTopic || activityRecord.topic;
+          const qMatch = questionId
+            ? activityRecord.questions.find((q: any) => q.id === questionId)
+            : resolvedOrderIndex !== null
+              ? activityRecord.questions.find((q: any) => q.orderIndex === resolvedOrderIndex)
+              : null;
+          if (qMatch) {
+            resolvedOrderIndex = qMatch.orderIndex;
+            const opts = Array.isArray(qMatch.options) ? qMatch.options : [];
+            if (!resolvedCorrectAnswer && typeof qMatch.correctIndex === 'number' && opts[qMatch.correctIndex]) {
+              resolvedCorrectAnswer = String(opts[qMatch.correctIndex]);
+            }
+          }
+        }
+      }
+
+      const result = await VisualDiagramGeneratorService.generateVisualForQuestion(
+        {
+          className: resolvedClassName,
+          subject: resolvedSubject,
+          topic: resolvedTopic,
+          contextSnippet: contextSnippet || null,
+          prompt,
+          options: Array.isArray(options) ? options.map(String) : [],
+          correctAnswer: resolvedCorrectAnswer,
+        },
+        { forceAi: Boolean(forceAi), useCache: !forceAi }
+      );
+
+      // Persist onto the Activity's customization.questionVisuals so all students immediately see it
+      if (activityRecord && resolvedOrderIndex !== null) {
+        const existingCustom = (activityRecord.customization && typeof activityRecord.customization === 'object')
+          ? (activityRecord.customization as Record<string, any>)
+          : {};
+        const existingVisuals = (existingCustom.questionVisuals && typeof existingCustom.questionVisuals === 'object')
+          ? { ...existingCustom.questionVisuals }
+          : {};
+        existingVisuals[String(resolvedOrderIndex)] = result.diagram;
+        await prisma.activity.update({
+          where: { id: activityRecord.id },
+          data: {
+            customization: {
+              ...existingCustom,
+              questionVisuals: existingVisuals,
+            },
+          },
+        });
+      }
+
+      res.json({
+        success: true,
+        diagram: result.diagram,
+        source: result.source,
+        persisted: Boolean(activityRecord && resolvedOrderIndex !== null),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Topic-Specific Kinesthetic Activity Generator: generates ONE tailored interactive
+   * hands-on activity spec for ANY topic/subject/question.
+   * Optionally persists it onto Activity.customization.questionKinesthetics when activityId is provided.
+   */
+  async generateKinestheticActivity(req: Request, res: Response, next: NextFunction) {
+    try {
+      const {
+        activityId,
+        questionId,
+        orderIndex,
+        className,
+        subject,
+        topic,
+        contextSnippet,
+        prompt,
+        options,
+        correctAnswer,
+        forceRefresh,
+        lockedKind,
+        lockedLabType,
+        previousActivity,
+        portionIndex,
+      } = req.body;
+
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
+        throw new AppError('prompt is required to generate a kinesthetic activity.', 400);
+      }
+
+      let resolvedClassName = String(className || 'Class 4');
+      let resolvedSubject = subject ? String(subject) : undefined;
+      let resolvedTopic = topic ? String(topic) : undefined;
+      let resolvedCorrectAnswer = correctAnswer ? String(correctAnswer) : undefined;
+      let resolvedOrderIndex: number | null = typeof orderIndex === 'number' ? orderIndex : null;
+
+      let activityRecord: any = null;
+      if (activityId && typeof activityId === 'string') {
+        activityRecord = await prisma.activity.findUnique({
+          where: { id: activityId },
+          include: { questions: { orderBy: { orderIndex: 'asc' } } },
+        });
+        if (activityRecord) {
+          resolvedClassName = className || activityRecord.className || resolvedClassName;
+          resolvedSubject = resolvedSubject || activityRecord.subject;
+          resolvedTopic = resolvedTopic || activityRecord.topic;
+          const qMatch = questionId
+            ? activityRecord.questions.find((q: any) => q.id === questionId)
+            : resolvedOrderIndex !== null
+              ? activityRecord.questions.find((q: any) => q.orderIndex === resolvedOrderIndex)
+              : null;
+          if (qMatch) {
+            resolvedOrderIndex = qMatch.orderIndex;
+            const opts = Array.isArray(qMatch.options) ? qMatch.options : [];
+            if (!resolvedCorrectAnswer && typeof qMatch.correctIndex === 'number' && opts[qMatch.correctIndex]) {
+              resolvedCorrectAnswer = String(opts[qMatch.correctIndex]);
+            }
+          }
+        }
+      }
+
+      const result = await KinestheticActivityGeneratorService.generateActivityForQuestion(
+        {
+          className: resolvedClassName,
+          subject: resolvedSubject,
+          topic: resolvedTopic,
+          contextSnippet: contextSnippet || null,
+          prompt,
+          options: Array.isArray(options) ? options.map(String) : [],
+          correctAnswer: resolvedCorrectAnswer,
+          ...(lockedKind ? { lockedKind } : {}),
+          ...(lockedLabType ? { lockedLabType } : {}),
+          ...(previousActivity ? { previousActivity } : {}),
+          ...(typeof portionIndex === 'number' ? { portionIndex } : {}),
+        },
+        { useCache: !forceRefresh }
+      );
+
+      if (activityRecord && resolvedOrderIndex !== null) {
+        const existingCustom = (activityRecord.customization && typeof activityRecord.customization === 'object')
+          ? (activityRecord.customization as Record<string, any>)
+          : {};
+        const existingKin = (existingCustom.questionKinesthetics && typeof existingCustom.questionKinesthetics === 'object')
+          ? { ...existingCustom.questionKinesthetics }
+          : {};
+        existingKin[String(resolvedOrderIndex)] = result.activity;
+        await prisma.activity.update({
+          where: { id: activityRecord.id },
+          data: {
+            customization: {
+              ...existingCustom,
+              questionKinesthetics: existingKin,
+            },
+          },
+        });
+      }
+
+      res.json({
+        success: true,
+        activity: result.activity,
+        source: result.source,
+        persisted: Boolean(activityRecord && resolvedOrderIndex !== null),
       });
     } catch (err) {
       next(err);

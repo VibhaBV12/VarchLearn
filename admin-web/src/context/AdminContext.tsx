@@ -52,9 +52,12 @@ interface AdminContextValue {
   addActivityToBank: (act: ActivityItem) => void;
   updateActivity: (act: ActivityItem) => Promise<void>;
   setActivityApproval: (id: string, status: ApprovalStatus) => Promise<void>;
+  refreshActivities: () => Promise<void>;
 
   saveAssessment: (asmt: Assessment) => void;
   publishAssessment: (id: string) => void;
+  refreshAssessments: () => Promise<void>;
+  refreshStudents: () => Promise<void>;
 
   publishDailyAssignment: (studentId: string, nodes: DailyPathNode[]) => void;
   updateSettings: (next: AdminSettings) => void;
@@ -251,6 +254,12 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setActivityBank((prev) => prev.map((a) => (a.id === id ? { ...a, approvalStatus: status } : a)));
   };
 
+  const refreshActivities = async () => {
+    if (ADMIN_API_CONFIG.useMockApi) return;
+    const actRes = await adminApiRequest<{ activities: ActivityItem[] }>('/activities');
+    setActivityBank(actRes.activities);
+  };
+
   const saveAssessment = (asmt: Assessment) => {
     if (!ADMIN_API_CONFIG.useMockApi) {
       adminApiRequest<{ assessment: Assessment }>('/assessments', {
@@ -287,6 +296,18 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAssessments((prev) =>
       prev.map((a) => (a.id === id ? { ...a, status: 'Published', publishedAt: new Date().toISOString().slice(0, 10) } : a))
     );
+  };
+
+  const refreshAssessments = async () => {
+    if (ADMIN_API_CONFIG.useMockApi) return;
+    const res = await adminApiRequest<{ assessments: Assessment[] }>('/assessments');
+    setAssessments(res.assessments);
+  };
+
+  const refreshStudents = async () => {
+    if (ADMIN_API_CONFIG.useMockApi) return;
+    const res = await adminApiRequest<{ students: Student[] }>('/students');
+    setStudents(res.students);
   };
 
   const publishDailyAssignment = (studentId: string, nodes: DailyPathNode[]) => {
@@ -335,8 +356,11 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         addActivityToBank,
         updateActivity,
         setActivityApproval,
+        refreshActivities,
         saveAssessment,
         publishAssessment,
+        refreshAssessments,
+        refreshStudents,
         publishDailyAssignment,
         updateSettings,
       }}

@@ -286,70 +286,187 @@ export const ActivityBankPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Visual preview */}
-            {previewItem.modality === 'visual' && (
-              <VisualDiagramViewer
-                data={
-                  previewItem.customization.learningExperience && 'nodes' in previewItem.customization.learningExperience
-                    ? (previewItem.customization.learningExperience as any)
-                    : null
-                }
-                title={
-                  previewItem.customization.learningInput?.diagramTitle ||
-                  previewItem.customization.activitySpec?.title ||
-                  `${previewItem.topic} Visual Diagram`
-                }
-                description={
-                  previewItem.customization.visualsDescription ||
-                  previewItem.customization.activitySpec?.description ||
-                  `Interactive diagram for ${previewItem.topic}.`
-                }
-                nodes={
-                  (previewItem.customization.learningExperience as any)?.nodes ||
-                  previewItem.customization.learningInput?.diagramParts ||
-                  previewItem.customization.activitySpec?.interactionData?.availableElements?.map((el, i) => ({
-                    id: el.id,
-                    label: el.label,
-                    role: 'Interactive Component',
-                    description: el.description || 'Visual component',
-                    x: 22 + (i % 2) * 56,
-                    y: 22 + Math.floor(i / 2) * 48,
-                  }))
-                }
-                connections={
-                  (previewItem.customization.learningExperience as any)?.connections
-                }
-                instructions={previewItem.customization.instructions}
-              />
-            )}
+            {/* RAG Quad-Modal Preview (Phase 9A) */}
+            {(previewItem.customization as any)?.modalities ? (
+              <div className="space-y-4">
+                {(previewItem.customization as any).conceptExplanation ? (
+                  <div className="p-4 rounded-xl bg-purple-50 border border-purple-200 text-xs space-y-1">
+                    <div className="font-extrabold text-[#39245F]">Concept Explanation (RAG Grounded)</div>
+                    <p className="text-[#4A3B69] leading-relaxed">
+                      {(previewItem.customization as any).conceptExplanation}
+                    </p>
+                  </div>
+                ) : null}
 
-            {/* Auditory preview */}
-            {previewItem.modality === 'auditory' && (
-              <AudioPlayerWeb
-                data={
-                  previewItem.customization.learningExperience && 'narrationScript' in previewItem.customization.learningExperience
-                    ? (previewItem.customization.learningExperience as any)
-                    : null
-                }
-                audioTitle={previewItem.name}
-                narrationScript={
-                  (previewItem.customization.learningExperience as any)?.narrationScript ||
-                  previewItem.customization.learningInput?.audioTranscript ||
-                  previewItem.customization.scenario
-                }
-                segments={
-                  (previewItem.customization.learningExperience as any)?.segments ||
-                  previewItem.customization.learningInput?.audioSegments
-                }
-              />
-            )}
+                {(previewItem.customization as any).modalities.visual ? (
+                  <div className="space-y-2">
+                    <div className="text-xs font-extrabold text-amber-800 uppercase tracking-wider">
+                      1. Visual Modality
+                    </div>
+                    <VisualDiagramViewer
+                      title={(previewItem.customization as any).modalities.visual.title || `${previewItem.topic} Visual Diagram`}
+                      description={
+                        (previewItem.customization as any).modalities.visual.visualExplanation ||
+                        (previewItem.customization as any).modalities.visual.description
+                      }
+                      visualType={(previewItem.customization as any).modalities.visual.diagramType || 'annotated_diagram'}
+                      nodes={(previewItem.customization as any).modalities.visual.elements}
+                      connections={(previewItem.customization as any).modalities.visual.connections}
+                      instructions={(previewItem.customization as any).modalities.visual.practiceTask}
+                    />
+                  </div>
+                ) : null}
 
-            <div className="bg-[#FAF8FF] p-4 rounded-xl border border-[#E2D6F8] text-sm space-y-1.5">
-              <p><strong>Theme:</strong> {previewItem.customization.gameTheme}</p>
-              <p><strong>Mission:</strong> {previewItem.customization.mission}</p>
-              <p><strong>Instructions:</strong> {previewItem.customization.instructions}</p>
-              <p><strong>Vocabulary:</strong> {previewItem.customization.vocabulary.join(', ')}</p>
-            </div>
+                {(previewItem.customization as any).modalities.auditory ? (
+                  <div className="space-y-2">
+                    <div className="text-xs font-extrabold text-blue-800 uppercase tracking-wider">
+                      2. Auditory Modality
+                    </div>
+                    <AudioPlayerWeb
+                      audioTitle={(previewItem.customization as any).modalities.auditory.title || previewItem.name}
+                      narrationScript={(previewItem.customization as any).modalities.auditory.narrationScript}
+                      segments={(previewItem.customization as any).modalities.auditory.audioSegments}
+                    />
+                    {(previewItem.customization as any).modalities.auditory.comprehensionCheck ? (
+                      <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900">
+                        <strong>Listening Check:</strong>{' '}
+                        {(previewItem.customization as any).modalities.auditory.comprehensionCheck.question}
+                        <div className="text-[11px] text-blue-700 mt-1">
+                          Expected: {(previewItem.customization as any).modalities.auditory.comprehensionCheck.answer}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {(previewItem.customization as any).modalities.readWrite ? (
+                  <div className="p-4 rounded-xl bg-purple-50/70 border border-purple-200 text-xs space-y-2">
+                    <div className="font-extrabold text-purple-900">
+                      3. Read/Write Modality — {(previewItem.customization as any).modalities.readWrite.title}
+                    </div>
+                    <p className="text-[#39245F] leading-relaxed">
+                      {(previewItem.customization as any).modalities.readWrite.readingPassage}
+                    </p>
+                    {Array.isArray((previewItem.customization as any).modalities.readWrite.vocabulary) &&
+                    (previewItem.customization as any).modalities.readWrite.vocabulary.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        {(previewItem.customization as any).modalities.readWrite.vocabulary.map((v: any, idx: number) => (
+                          <div key={idx} className="p-2 rounded-lg bg-white border border-purple-200">
+                            <span className="font-bold text-[#39245F]">{v.term}:</span>{' '}
+                            <span className="text-[#64587A]">{v.definition}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {(previewItem.customization as any).modalities.kinesthetic ? (
+                  <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs space-y-2">
+                    <div className="font-extrabold text-emerald-900">
+                      4. Kinesthetic Modality — {(previewItem.customization as any).modalities.kinesthetic.title}
+                    </div>
+                    <p className="text-[#39245F]">
+                      <strong>Challenge:</strong> {(previewItem.customization as any).modalities.kinesthetic.activeChallenge}
+                    </p>
+                    {Array.isArray((previewItem.customization as any).modalities.kinesthetic.stepByStepInstructions) ? (
+                      <ol className="list-decimal list-inside space-y-1 text-[#4A3B69]">
+                        {(previewItem.customization as any).modalities.kinesthetic.stepByStepInstructions.map((st: string, i: number) => (
+                          <li key={i}>{st}</li>
+                        ))}
+                      </ol>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {previewItem.questions && previewItem.questions.length > 0 ? (
+                  <div className="p-4 rounded-xl bg-[#FAF8FF] border border-[#E2D6F8] text-xs space-y-2">
+                    <div className="font-extrabold text-[#39245F]">
+                      Grounded Practice Questions ({previewItem.questions.length})
+                    </div>
+                    {previewItem.questions.map((q, idx) => (
+                      <div key={q.id || idx} className="p-2.5 rounded-lg bg-white border border-[#E2D6F8]">
+                        <p className="font-bold text-[#24163D]">{idx + 1}. {q.prompt}</p>
+                        <div className="grid grid-cols-2 gap-1 mt-1 text-[11px]">
+                          {q.options.map((opt, oi) => (
+                            <span key={oi} className={oi === q.correctIndex ? 'font-bold text-emerald-700' : 'text-[#64587A]'}>
+                              {String.fromCharCode(65 + oi)}. {opt} {oi === q.correctIndex ? '✓' : ''}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                {/* Visual preview */}
+                {previewItem.modality === 'visual' && (
+                  <VisualDiagramViewer
+                    data={
+                      previewItem.customization.learningExperience && 'nodes' in previewItem.customization.learningExperience
+                        ? (previewItem.customization.learningExperience as any)
+                        : null
+                    }
+                    title={
+                      previewItem.customization.learningInput?.diagramTitle ||
+                      previewItem.customization.activitySpec?.title ||
+                      `${previewItem.topic} Visual Diagram`
+                    }
+                    description={
+                      previewItem.customization.visualsDescription ||
+                      previewItem.customization.activitySpec?.description ||
+                      `Interactive diagram for ${previewItem.topic}.`
+                    }
+                    nodes={
+                      (previewItem.customization.learningExperience as any)?.nodes ||
+                      previewItem.customization.learningInput?.diagramParts ||
+                      previewItem.customization.activitySpec?.interactionData?.availableElements?.map((el, i) => ({
+                        id: el.id,
+                        label: el.label,
+                        role: 'Interactive Component',
+                        description: el.description || 'Visual component',
+                        x: 22 + (i % 2) * 56,
+                        y: 22 + Math.floor(i / 2) * 48,
+                      }))
+                    }
+                    connections={
+                      (previewItem.customization.learningExperience as any)?.connections
+                    }
+                    instructions={previewItem.customization.instructions}
+                  />
+                )}
+
+                {/* Auditory preview */}
+                {previewItem.modality === 'auditory' && (
+                  <AudioPlayerWeb
+                    data={
+                      previewItem.customization.learningExperience && 'narrationScript' in previewItem.customization.learningExperience
+                        ? (previewItem.customization.learningExperience as any)
+                        : null
+                    }
+                    audioTitle={previewItem.name}
+                    narrationScript={
+                      (previewItem.customization.learningExperience as any)?.narrationScript ||
+                      previewItem.customization.learningInput?.audioTranscript ||
+                      previewItem.customization.scenario
+                    }
+                    segments={
+                      (previewItem.customization.learningExperience as any)?.segments ||
+                      previewItem.customization.learningInput?.audioSegments
+                    }
+                  />
+                )}
+
+                <div className="bg-[#FAF8FF] p-4 rounded-xl border border-[#E2D6F8] text-sm space-y-1.5">
+                  <p><strong>Theme:</strong> {previewItem.customization.gameTheme}</p>
+                  <p><strong>Mission:</strong> {previewItem.customization.mission}</p>
+                  <p><strong>Instructions:</strong> {previewItem.customization.instructions}</p>
+                  <p><strong>Vocabulary:</strong> {(previewItem.customization.vocabulary || []).join(', ')}</p>
+                </div>
+              </>
+            )}
             <div className="flex justify-end pt-2">
               <button onClick={() => setPreviewItem(null)} className="px-5 py-2 rounded-xl bg-[#7041C6] text-white font-bold text-sm">
                 Close

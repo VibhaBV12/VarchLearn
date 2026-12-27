@@ -1,3 +1,4 @@
+import { SOURCE_RULES, QUESTION_CRAFT, VOICE, audienceLine } from './promptTemplates';
 import { DifficultyAdaptationService } from './difficultyAdaptation.service';
 import { InterpretedActivityRequest } from './activityRequestInterpreter.service';
 
@@ -32,8 +33,8 @@ ${request.pedagogicalIntent}
 """`
       : 'Generate an engaging, conceptually rigorous interactive activity.';
 
-    const generationPrompt = `You are a Senior Educational Technologist, Learning Experience Designer, and Curriculum Architect.
-Generate an executable Activity Specification for ${request.className} (${request.subject}) students on "${request.topic}".
+    const generationPrompt = `You are an expert teacher and educational game designer.
+Generate an executable Activity Specification for ${audienceLine(request.className)} (${request.subject}) on "${request.topic}".
 
 ${teacherDirective}
 
@@ -48,6 +49,12 @@ SOURCE TEXTBOOK EXCERPT:
 """
 ${context}
 """
+
+${SOURCE_RULES}
+
+${QUESTION_CRAFT}
+
+${VOICE}
 
 DESIGN RULES:
 1. Two Distinct Phases:
@@ -116,7 +123,7 @@ DESIGN RULES:
     {
       "id": "emb_1",
       "prompt": "Reinforcement question directly confirming the activity interaction",
-      "options": ["Correct conclusion", "Incorrect distractor", "Random distractor"],
+      "options": ["Correct conclusion", "Believable wrong idea 1", "Believable wrong idea 2", "Believable wrong idea 3"],
       "correctIndex": 0,
       "explanation": "Explains why the interaction yielded this scientific result."
     }

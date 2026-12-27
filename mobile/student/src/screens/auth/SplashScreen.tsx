@@ -29,7 +29,7 @@ export const SplashScreen: React.FC<Props> = ({ navigation }) => {
 
       <View style={styles.footer}>
         <PrimaryButton title="Get Started" onPress={() => navigation.navigate('Login')} />
-        <Text style={styles.simNote}>Simulated Student Frontend • Ages 8–11</Text>
+        <Text style={styles.simNote}>Made for ages 8–11</Text>
       </View>
     </LinearGradient>
   );

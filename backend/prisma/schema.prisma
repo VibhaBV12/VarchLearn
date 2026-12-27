@@ -42,6 +42,11 @@ enum StudentStatus {
   Inactive
 }
 
+enum TeacherStatus {
+  Active
+  Inactive
+}
+
 enum AssessmentStatus {
   Draft
   Published
@@ -74,15 +79,45 @@ model Admin {
 }
 
 model ClassGroup {
-  id          String            @id @default(cuid())
-  name        String            @unique
-  section     String            @default("A")
-  gradeLevel  Int
-  subjects    String[]
-  students    Student[]
-  assessments AssessmentClass[]
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  id                 String                          @id @default(cuid())
+  name               String                          @unique
+  section            String                          @default("A")
+  gradeLevel         Int
+  subjects           String[]
+  students           Student[]
+  assessments        AssessmentClass[]
+  teacherAssignments TeacherClassSubjectAssignment[]
+  scopedActivities   Activity[]
+  createdAt          DateTime                        @default(now())
+  updatedAt          DateTime                        @updatedAt
+}
+
+model Teacher {
+  id                 String                          @id @default(cuid())
+  name               String
+  email              String                          @unique
+  staffNumber        String                          @unique
+  status             TeacherStatus                   @default(Active)
+  assignments        TeacherClassSubjectAssignment[]
+  reviewedActivities Activity[]
+  createdAt          DateTime                        @default(now())
+  updatedAt          DateTime                        @updatedAt
+}
+
+model TeacherClassSubjectAssignment {
+  id           String        @id @default(cuid())
+  teacherId    String
+  teacher      Teacher       @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  classGroupId String
+  classGroup   ClassGroup    @relation(fields: [classGroupId], references: [id], onDelete: Cascade)
+  subject      String
+  academicYear String        @default("2026-2027")
+  status       TeacherStatus @default(Active)
+  createdAt    DateTime      @default(now())
+
+  @@unique([teacherId, classGroupId, subject, academicYear])
+  @@index([teacherId])
+  @@index([classGroupId, subject])
 }
 
 model Student {
@@ -105,6 +140,7 @@ model Student {
   dailyAssignments         DailyAssignment[]
   assessmentAttempts       AssessmentAttempt[]
   rewardEvents             RewardEvent[]
+  personalizedActivities   Activity[]
   createdAt                DateTime                     @default(now())
   updatedAt                DateTime                     @updatedAt
 
@@ -143,43 +179,73 @@ model DifficultyAdjustment {
 }
 
 model Textbook {
-  id                String     @id @default(cuid())
+  id                String          @id @default(cuid())
   fileName          String
   originalName      String
   filePath          String
-  fileSizeBytes     Int        @default(0)
+  fileSizeBytes     Int             @default(0)
   className         String
   subject           String
-  pageCount         Int        @default(1)
-  extractedRawText  String?    @db.Text
+  pageCount         Int             @default(1)
+  extractedRawText  String?         @db.Text
   uploadedByAdminId String?
-  uploadedByAdmin   Admin?     @relation(fields: [uploadedByAdminId], references: [id], onDelete: SetNull)
+  uploadedByAdmin   Admin?          @relation(fields: [uploadedByAdminId], references: [id], onDelete: SetNull)
   chapters          Chapter[]
+  chunks            TextbookChunk[]
   activities        Activity[]
-  createdAt         DateTime   @default(now())
+  createdAt         DateTime        @default(now())
 }
 
 model Chapter {
-  id         String   @id @default(cuid())
+  id         String          @id @default(cuid())
   textbookId String
-  textbook   Textbook @relation(fields: [textbookId], references: [id], onDelete: Cascade)
+  textbook   Textbook        @relation(fields: [textbookId], references: [id], onDelete: Cascade)
   number     Int
   title      String
   topics     Topic[]
+  chunks     TextbookChunk[]
 
   @@index([textbookId])
 }
 
 model Topic {
-  id                String   @id @default(cuid())
+  id                String          @id @default(cuid())
   chapterId         String
-  chapter           Chapter  @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+  chapter           Chapter         @relation(fields: [chapterId], references: [id], onDelete: Cascade)
   title             String
   subtopics         String[]
   extractedConcepts String[]
   extractedDiagrams String[]
+  chunks            TextbookChunk[]
 
   @@index([chapterId])
+}
+
+model TextbookChunk {
+  id            String                       @id @default(cuid())
+  textbookId    String
+  textbook      Textbook                     @relation(fields: [textbookId], references: [id], onDelete: Cascade)
+  chapterId     String?
+  chapter       Chapter?                     @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+  topicId       String?
+  topic         Topic?                       @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  chapterNumber Int?
+  chapterTitle  String?
+  topicTitle    String?
+  chunkType     String                       @default("prose")
+  startPage     Int?
+  endPage       Int?
+  chunkIndex    Int
+  content       String                       @db.Text
+  contentHash   String
+  tokenCount    Int
+  embedding     Unsupported("vector(768)")?
+  createdAt     DateTime                     @default(now())
+  updatedAt     DateTime                     @updatedAt
+
+  @@unique([textbookId, chunkIndex])
+  @@index([textbookId, chapterId])
+  @@index([textbookId, topicTitle])
 }
 
 model Activity {
@@ -206,6 +272,13 @@ model Activity {
   estimatedMinutes     Int                  @default(5)
   starReward           Int                  @default(12)
   customization        Json
+  classGroupId         String?
+  classGroupRef        ClassGroup?          @relation(fields: [classGroupId], references: [id], onDelete: SetNull)
+  createdForStudentId  String?
+  createdForStudent    Student?             @relation(fields: [createdForStudentId], references: [id], onDelete: SetNull)
+  reviewedByTeacherId  String?
+  reviewedByTeacher    Teacher?             @relation(fields: [reviewedByTeacherId], references: [id], onDelete: SetNull)
+  reviewedAt           DateTime?
   questions            Question[]
   dailyAssignments     DailyAssignment[]
   assessmentActivities AssessmentActivity[]

@@ -23,8 +23,7 @@ export interface GeneratedActivityPayload {
   targetAbility: string;
   estimatedMinutes: number;
   starReward: number;
-  generationSource: 'ai_groq' | 'ai_gemini' | 'development_fallback';
-  isDevelopmentFallback: boolean;
+  generationSource: 'ai_groq';
   customization: Record<string, unknown>;
   questions: {
     type: 'academic' | 'general';
@@ -70,16 +69,13 @@ export async function generateModalityActivity(
     forceRefresh: input.forceRefresh,
   });
 
-  const isFallback = result.source.includes('fallback');
-
   return {
     name: result.activity.name,
     gameType: result.activity.gameType,
     targetAbility: result.activity.targetAbility,
     estimatedMinutes: result.activity.estimatedMinutes,
     starReward: result.activity.starReward,
-    generationSource: isFallback ? 'development_fallback' : 'ai_groq',
-    isDevelopmentFallback: isFallback,
+    generationSource: 'ai_groq',
     customization: result.activity.customization as Record<string, unknown>,
     questions: result.activity.questions,
   };

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ActivitySpecification, SupportedActivityType, ActivityRendererType, ModalityKey, DifficultyLevel } from '../../../../shared/types';
+import { cleanQuestions } from './questionQuality';
 import { ActivityRendererResolver } from './activityRendererResolver.service';
 
 export const activitySpecificationSchema = z.object({
@@ -20,6 +21,9 @@ export const activitySpecificationSchema = z.object({
   teacherPrompt: z.string().optional(),
   estimatedDurationMinutes: z.number().int().min(1).max(60).default(5),
   starReward: z.number().int().min(5).max(100).default(12),
+  requiredMaterials: z.array(z.string()).default([]),
+  expectedOutcome: z.string().optional(),
+  assessmentCriteria: z.string().optional(),
   sourceReferences: z.array(z.string()).default([]),
   alternativeResolved: z
     .object({
@@ -173,96 +177,31 @@ export class ActivitySchemaValidator {
       raw.alternativeResolved = res.alternativeResolved;
     }
 
-    // Auto-repair learningContent
-    if (!raw.learningContent || typeof raw.learningContent !== 'object') {
-      raw.learningContent = {
-        overview: `${raw.topic || 'This concept'} operates through coordinated scientific relationships.`,
-        demonstration: {
-          type: 'diagram_inspection',
-          data: { topic: raw.topic },
-        },
-        keyTakeaway: `${raw.topic || 'System'} components must remain balanced to achieve equilibrium.`,
-      };
-      repaired = true;
-    } else {
-      if (!raw.learningContent.overview || String(raw.learningContent.overview).length < 10) {
-        raw.learningContent.overview = `${raw.topic || 'This concept'} operates through coordinated scientific relationships.`;
-        repaired = true;
-      }
-      if (!raw.learningContent.demonstration || typeof raw.learningContent.demonstration !== 'object') {
-        raw.learningContent.demonstration = {
-          type: 'diagram_inspection',
-          data: { topic: raw.topic },
-        };
-        repaired = true;
-      }
-      if (!raw.learningContent.keyTakeaway || String(raw.learningContent.keyTakeaway).length < 10) {
-        raw.learningContent.keyTakeaway = `${raw.topic || 'System'} components must remain balanced to achieve equilibrium.`;
-        repaired = true;
-      }
+    // learningContent must be real teaching content written by the AI.
+    if (
+      !raw.learningContent ||
+      typeof raw.learningContent !== 'object' ||
+      String(raw.learningContent.overview || '').length < 10 ||
+      String(raw.learningContent.keyTakeaway || '').length < 10
+    ) {
+      errors.push('learningContent.overview and keyTakeaway are required');
+      return { isValid: false, specification: null, errors, repaired };
     }
-
-    // Auto-repair interactionData
-    if (!raw.interactionData || typeof raw.interactionData !== 'object') {
-      raw.interactionData = {
-        availableElements: [
-          { id: 'elem_1', label: `${raw.topic || 'Core'} Module`, description: 'Primary active component' },
-          { id: 'elem_2', label: 'Conduit & Distribution', description: 'Transfers material and energy' },
-          { id: 'elem_3', label: 'Support & Stabilizer', description: 'Maintains system balance' },
-        ],
-        targetZones: [
-          { id: 'zone_1', label: 'Primary Active Zone', expectedElementId: 'elem_1', feedbackOnMatch: 'Core placed!' },
-          { id: 'zone_2', label: 'Transfer Corridor', expectedElementId: 'elem_2', feedbackOnMatch: 'Conduit linked!' },
-          { id: 'zone_3', label: 'Anchor Base', expectedElementId: 'elem_3', feedbackOnMatch: 'Stabilizer set!' },
-        ],
-        correctSolution: {
-          type: 'element_mapping',
-          expectedPairs: [
-            { elementId: 'elem_1', zoneId: 'zone_1' },
-            { elementId: 'elem_2', zoneId: 'zone_2' },
-            { elementId: 'elem_3', zoneId: 'zone_3' },
-          ],
-        },
-        validationRules: {
-          allowPartialCredit: true,
-          immediateFeedback: true,
-        },
-      };
+    if (!raw.learningContent.demonstration || typeof raw.learningContent.demonstration !== 'object') {
+      raw.learningContent.demonstration = { type: 'diagram_inspection', data: { topic: raw.topic } };
       repaired = true;
     }
 
-    // Ensure availableElements has valid IDs and minimum 2 items
-    if (!Array.isArray(raw.interactionData.availableElements) || raw.interactionData.availableElements.length < 2) {
-      raw.interactionData.availableElements = [
-        { id: 'elem_1', label: `${raw.topic || 'Core'} Component 1` },
-        { id: 'elem_2', label: `${raw.topic || 'Secondary'} Component 2` },
-      ];
-      repaired = true;
-    } else {
-      raw.interactionData.availableElements = raw.interactionData.availableElements.map((el: any, i: number) => {
-        if (!el.id) {
-          repaired = true;
-          return { ...el, id: `elem_${i + 1}` };
-        }
-        return el;
-      });
+    // The interaction itself must come from the AI. We never invent elements or answer keys.
+    const elems = raw.interactionData?.availableElements;
+    if (!raw.interactionData || typeof raw.interactionData !== 'object' || !Array.isArray(elems) || elems.length < 2) {
+      errors.push('interactionData needs at least 2 availableElements');
+      return { isValid: false, specification: null, errors, repaired };
     }
-
-    // Ensure correctSolution is consistent with available elements
+    raw.interactionData.availableElements = elems.map((el: any, i: number) => (el.id ? el : { ...el, id: `elem_${i + 1}` }));
     if (!raw.interactionData.correctSolution || typeof raw.interactionData.correctSolution !== 'object') {
-      const elemIds = raw.interactionData.availableElements.map((e: any) => e.id);
-      if (raw.activityType.includes('sequenc')) {
-        raw.interactionData.correctSolution = {
-          type: 'ordered_sequence',
-          expectedSequence: elemIds,
-        };
-      } else {
-        raw.interactionData.correctSolution = {
-          type: 'element_mapping',
-          expectedPairs: elemIds.map((id: string, i: number) => ({ elementId: id, zoneId: `zone_${i + 1}` })),
-        };
-      }
-      repaired = true;
+      errors.push('interactionData.correctSolution is missing');
+      return { isValid: false, specification: null, errors, repaired };
     }
 
     // Ensure validationRules exists
@@ -275,17 +214,13 @@ export class ActivitySchemaValidator {
     }
 
     // Auto-repair feedback & hints
-    if (!raw.hints || !Array.isArray(raw.hints) || raw.hints.length === 0) {
-      raw.hints = ['Recall the primary definitions and functional sequence from the lesson.'];
-      repaired = true;
+    if (!Array.isArray(raw.hints) || raw.hints.length === 0) {
+      errors.push('at least one hint is required');
+      return { isValid: false, specification: null, errors, repaired };
     }
-    if (!raw.feedback || typeof raw.feedback !== 'object') {
-      raw.feedback = {
-        correct: `Brilliant! You successfully solved the ${raw.topic} challenge.`,
-        incorrect: 'Not quite. Check the relationship between the parts and try again.',
-        partial: 'Partially correct. Adjust the remaining elements.',
-      };
-      repaired = true;
+    if (!raw.feedback || typeof raw.feedback !== 'object' || !raw.feedback.correct || !raw.feedback.incorrect) {
+      errors.push('feedback.correct and feedback.incorrect are required');
+      return { isValid: false, specification: null, errors, repaired };
     }
 
     // Auto-repair completion criteria
@@ -294,6 +229,17 @@ export class ActivitySchemaValidator {
         minimumCorrectPercent: 70,
       };
       repaired = true;
+    }
+
+    // Embedded questions: keep only trustworthy ones.
+    if (Array.isArray(raw.embeddedQuestions)) {
+      raw.embeddedQuestions = cleanQuestions(raw.embeddedQuestions, { minOptions: 3 }).map((q, i) => ({
+        id: `emb_${i + 1}`,
+        prompt: q.prompt,
+        options: q.options,
+        correctIndex: q.correctIndex,
+        explanation: q.explanation,
+      }));
     }
 
     // Parse with Zod

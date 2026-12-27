@@ -435,7 +435,52 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Echo heard mystery sounds outside the window.',
       rewardSteps: ['Solve 3 sound clues', 'Earn 10 Stars'],
       progressStages: ['Clue 1', 'Clue 2', 'Clue 3'],
+      learningInput: {
+        "audioTranscript": "Listen to Echo's clue. It is early morning in the garden. A small feathered animal sits on a branch and sings tweet-tweet, tweet-tweet."
+      },
     },
+    questions: [
+      {
+        "type": "academic",
+        "prompt": "Which animal made the sound in Echo's clue?",
+        "options": [
+          "A dog",
+          "A bird",
+          "A cat",
+          "A frog"
+        ],
+        "correctIndex": 1,
+        "hint": "Which animal has feathers?",
+        "explanation": "Tweet-tweet is the song of a bird.",
+        "id": "act-aud-2-q1"
+      },
+      {
+        "type": "academic",
+        "prompt": "Where was the animal sitting?",
+        "options": [
+          "Under a rock",
+          "In a pond",
+          "On a branch"
+        ],
+        "correctIndex": 2,
+        "hint": "Listen for the place.",
+        "explanation": "The clue says it sat on a branch.",
+        "id": "act-aud-2-q2"
+      },
+      {
+        "type": "academic",
+        "prompt": "When did this happen?",
+        "options": [
+          "At midnight",
+          "Early in the morning",
+          "At noon"
+        ],
+        "correctIndex": 1,
+        "hint": "Think about the first sentence.",
+        "explanation": "The clue begins: it is early morning in the garden.",
+        "id": "act-aud-2-q3"
+      }
+    ],
   },
   {
     id: 'act-aud-3',
@@ -472,6 +517,49 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
           'Space Report: Mercury is the closest planet to the Sun. Mars is known as the Red Planet. Saturn is famous for its bright icy rings.',
       },
     },
+    questions: [
+      {
+        "type": "academic",
+        "prompt": "Which planet is known as the Red Planet?",
+        "options": [
+          "Mercury",
+          "Saturn",
+          "Mars",
+          "Jupiter"
+        ],
+        "correctIndex": 2,
+        "hint": "Think about rusty soil.",
+        "explanation": "Mars has rusty red soil.",
+        "id": "act-aud-3-q1"
+      },
+      {
+        "type": "academic",
+        "prompt": "Which planet is closest to the Sun?",
+        "options": [
+          "Mercury",
+          "Mars",
+          "Saturn"
+        ],
+        "correctIndex": 0,
+        "hint": "It was the first planet named.",
+        "explanation": "Mercury is the closest planet to the Sun.",
+        "id": "act-aud-3-q2"
+      },
+      {
+        "type": "academic",
+        "prompt": "Which planet is famous for its bright rings?",
+        "options": [
+          "Jupiter",
+          "Mars",
+          "Saturn",
+          "Mercury"
+        ],
+        "correctIndex": 2,
+        "hint": "Picture the planet with a ring around it.",
+        "explanation": "Saturn is famous for its bright rings.",
+        "id": "act-aud-3-q3"
+      }
+    ],
   },
   {
     id: 'act-aud-4',
@@ -503,6 +591,21 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Echo is tuning a magical xylophone.',
       rewardSteps: ['Repeat 3 sequences', 'Earn 10 Stars'],
       progressStages: ['Round 1', 'Round 2', 'Complete'],
+      learningInput: {
+        "soundSequence": {
+          "transcript": "Listen to the musical tones: a low note, a middle note, then a high note.",
+          "cues": [
+            "Low",
+            "Mid",
+            "High"
+          ],
+          "target": [
+            "Low",
+            "Mid",
+            "High"
+          ]
+        }
+      },
     },
   },
   {
@@ -535,6 +638,21 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Echo is practicing for the school band.',
       rewardSteps: ['Match 3 beats', 'Earn 12 Stars'],
       progressStages: ['Beat 1', 'Beat 2', 'Beat 3'],
+      learningInput: {
+        "soundSequence": {
+          "transcript": "Listen to the rhythm: clap, drum, clap!",
+          "cues": [
+            "Clap",
+            "Drum",
+            "Rest"
+          ],
+          "target": [
+            "Clap",
+            "Drum",
+            "Clap"
+          ]
+        }
+      },
     },
   },
   {
@@ -572,6 +690,47 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
           'On a hot afternoon, a thirsty crow found a pitcher with very little water at the bottom. His beak could not reach it. So the clever crow dropped small pebbles into the pitcher one by one until the water rose to the top!',
       },
     },
+    questions: [
+      {
+        "type": "academic",
+        "prompt": "How did the crow make the water rise?",
+        "options": [
+          "It drank from a hose",
+          "It dropped pebbles inside",
+          "It tipped the pitcher over"
+        ],
+        "correctIndex": 1,
+        "hint": "Listen to what the crow dropped.",
+        "explanation": "The crow dropped pebbles into the pitcher.",
+        "id": "act-aud-6-q1"
+      },
+      {
+        "type": "academic",
+        "prompt": "Why could the crow not drink at first?",
+        "options": [
+          "The pitcher was empty",
+          "The water was too low to reach",
+          "The water was too hot"
+        ],
+        "correctIndex": 1,
+        "hint": "Think about the crow's beak.",
+        "explanation": "Its beak could not reach the water at the bottom.",
+        "id": "act-aud-6-q2"
+      },
+      {
+        "type": "academic",
+        "prompt": "What did the crow do at the end?",
+        "options": [
+          "Flew away thirsty",
+          "Drank the water",
+          "Broke the pitcher"
+        ],
+        "correctIndex": 1,
+        "hint": "Listen to the last sentence.",
+        "explanation": "The water rose, and the crow drank happily.",
+        "id": "act-aud-6-q3"
+      }
+    ],
   },
   {
     id: 'act-aud-qs',
@@ -640,6 +799,18 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       rewardSteps: ['Build 3 sentences', 'Earn 15 Stars'],
       progressStages: ['Read Note', 'Arrange Words', 'Complete'],
       learningInput: {
+        "sentenceBuilderTarget": [
+          "Green",
+          "leaves",
+          "make",
+          "food"
+        ],
+        "sentenceBuilderScrambled": [
+          "make",
+          "Green",
+          "food",
+          "leaves"
+        ],
         readingPassage:
           'Green leaves make food for the plant using sunlight, air, and water. Roots hold the plant firmly in the soil.',
       },
@@ -675,6 +846,26 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Winky is organizing his dictionary.',
       rewardSteps: ['Match 4 pairs', 'Earn 10 Stars'],
       progressStages: ['2 Pairs', '4 Pairs'],
+      learningInput: {
+        "termPairs": [
+          {
+            "term": "Sprout",
+            "definition": "A baby plant starting to grow"
+          },
+          {
+            "term": "Observe",
+            "definition": "To look carefully at something"
+          },
+          {
+            "term": "Bright",
+            "definition": "Full of light"
+          },
+          {
+            "term": "Absorb",
+            "definition": "To soak something up"
+          }
+        ]
+      },
     },
   },
   {
@@ -707,6 +898,26 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Solve Winky’s favorite science crossword.',
       rewardSteps: ['Solve 4 words', 'Earn 14 Stars'],
       progressStages: ['Across', 'Down', 'Solved'],
+      learningInput: {
+        "crossword": [
+          {
+            "clue": "Absorbs water from the soil",
+            "answer": "ROOT"
+          },
+          {
+            "clue": "Green part that uses sunlight to make food",
+            "answer": "LEAF"
+          },
+          {
+            "clue": "Holds the plant up",
+            "answer": "STEM"
+          },
+          {
+            "clue": "Colourful part that makes seeds",
+            "answer": "FLOWER"
+          }
+        ]
+      },
     },
   },
   {
@@ -739,6 +950,37 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Help Winky finish his science report.',
       rewardSteps: ['Fill 3 blanks', 'Earn 10 Stars'],
       progressStages: ['Sentence 1', 'Sentence 2', 'Sentence 3'],
+      learningInput: {
+        "fillInBlanks": [
+          {
+            "sentenceWithBlank": "Green leaves need water, air and ____ to make food for the plant.",
+            "blankAnswer": "sunlight",
+            "options": [
+              "sunlight",
+              "pebbles",
+              "plastic"
+            ]
+          },
+          {
+            "sentenceWithBlank": "The ____ holds a plant up and carries water to the leaves.",
+            "blankAnswer": "stem",
+            "options": [
+              "seed",
+              "stem",
+              "cloud"
+            ]
+          },
+          {
+            "sentenceWithBlank": "A tiny plant begins to grow from a ____.",
+            "blankAnswer": "seed",
+            "options": [
+              "rock",
+              "shell",
+              "seed"
+            ]
+          }
+        ]
+      },
     },
   },
   {
@@ -776,6 +1018,48 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
           'Every morning at 7 AM, Maya visits the school rooftop garden. She checks the tomato seedlings and writes their height in her blue notebook. Today, the tallest sprout grew two centimeters!',
       },
     },
+    questions: [
+      {
+        "type": "academic",
+        "prompt": "When does Maya visit the rooftop garden?",
+        "options": [
+          "At midnight",
+          "At 7 AM",
+          "Only on Sundays"
+        ],
+        "correctIndex": 1,
+        "hint": "Look at the first sentence.",
+        "explanation": "The passage says she visits every morning at 7 AM.",
+        "id": "act-rw-5-q1"
+      },
+      {
+        "type": "academic",
+        "prompt": "Where does Maya write the heights?",
+        "options": [
+          "On the wall",
+          "In her blue notebook",
+          "On a poster",
+          "On her hand"
+        ],
+        "correctIndex": 1,
+        "hint": "What does she carry with her?",
+        "explanation": "She writes the heights in her blue notebook.",
+        "id": "act-rw-5-q2"
+      },
+      {
+        "type": "academic",
+        "prompt": "How much did the tallest sprout grow today?",
+        "options": [
+          "Two centimeters",
+          "Ten centimeters",
+          "One meter"
+        ],
+        "correctIndex": 0,
+        "hint": "Look at the last sentence.",
+        "explanation": "Today the tallest sprout grew two centimeters.",
+        "id": "act-rw-5-q3"
+      }
+    ],
   },
   {
     id: 'act-rw-6',
@@ -807,6 +1091,16 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Winky hid 4 words in this letter grid.',
       rewardSteps: ['Find 4 words', 'Earn 10 Stars'],
       progressStages: ['1/4', '2/4', '4/4'],
+      learningInput: {
+        "wordSearch": {
+          "words": [
+            "LEAF",
+            "ROOT",
+            "TREE",
+            "SUN"
+          ]
+        }
+      },
     },
   },
   {
@@ -876,6 +1170,24 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       rewardSteps: ['Place Roots', 'Attach Stem & Leaves', 'Crown with Flower'],
       progressStages: ['Foundation', 'Structure', 'Living Model'],
       learningInput: {
+        "interactiveComponents": [
+          {
+            "name": "Roots",
+            "description": "Absorb water from the soil"
+          },
+          {
+            "name": "Stem",
+            "description": "Holds the plant up and carries water"
+          },
+          {
+            "name": "Leaves",
+            "description": "Make food using sunlight"
+          },
+          {
+            "name": "Flower",
+            "description": "Makes seeds for new plants"
+          }
+        ],
         interactiveModelParts: ['Roots (Underground)', 'Stem (Support)', 'Leaves (Food Factory)', 'Flower (Top)'],
       },
     },
@@ -910,6 +1222,41 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Bouncy is setting up 3 mini-ecosystems.',
       rewardSteps: ['Place 4 items', 'Earn 12 Stars'],
       progressStages: ['Start', 'Sorted'],
+      learningInput: {
+        "sorting": {
+          "buckets": [
+            "Ocean",
+            "Desert",
+            "Forest"
+          ],
+          "items": [
+            {
+              "text": "🐟 Fish",
+              "bucket": "Ocean"
+            },
+            {
+              "text": "🌵 Cactus",
+              "bucket": "Desert"
+            },
+            {
+              "text": "🐒 Monkey",
+              "bucket": "Forest"
+            },
+            {
+              "text": "🐋 Whale",
+              "bucket": "Ocean"
+            },
+            {
+              "text": "🐪 Camel",
+              "bucket": "Desert"
+            },
+            {
+              "text": "🦉 Owl",
+              "bucket": "Forest"
+            }
+          ]
+        }
+      },
     },
   },
   {
@@ -942,6 +1289,31 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Test how different conditions affect a young plant.',
       rewardSteps: ['Test variables', 'Grow healthy plant', 'Earn 15 Stars'],
       progressStages: ['Setup', 'Test', 'Result'],
+      learningInput: {
+        "experimentGoal": "Find the water and sunlight levels that help the plant grow best.",
+        "simulationVariables": [
+          {
+            "name": "water",
+            "label": "Water",
+            "min": 1,
+            "max": 3,
+            "initial": 1,
+            "optimalValue": 2,
+            "unit": "cups",
+            "explanation": "Too little water makes a plant wilt, and too much drowns its roots."
+          },
+          {
+            "name": "sun",
+            "label": "Sunlight",
+            "min": 1,
+            "max": 3,
+            "initial": 3,
+            "optimalValue": 2,
+            "unit": "hours",
+            "explanation": "Plants need steady light, but too much can scorch the leaves."
+          }
+        ]
+      },
     },
   },
   {
@@ -974,6 +1346,40 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Bouncy is testing everyday objects in a water tub.',
       rewardSteps: ['Sort 4 objects', 'Earn 10 Stars'],
       progressStages: ['Sorting', 'Complete'],
+      learningInput: {
+        "sorting": {
+          "buckets": [
+            "Floats",
+            "Sinks"
+          ],
+          "items": [
+            {
+              "text": "🪵 Wooden spoon",
+              "bucket": "Floats"
+            },
+            {
+              "text": "🔑 Iron key",
+              "bucket": "Sinks"
+            },
+            {
+              "text": "🪨 Stone",
+              "bucket": "Sinks"
+            },
+            {
+              "text": "🍾 Cork",
+              "bucket": "Floats"
+            },
+            {
+              "text": "🍃 Leaf",
+              "bucket": "Floats"
+            },
+            {
+              "text": "🪙 Coin",
+              "bucket": "Sinks"
+            }
+          ]
+        }
+      },
     },
   },
   {
@@ -1006,6 +1412,31 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Fix the greenhouse irrigation machine with Bouncy.',
       rewardSteps: ['Align 3 switches', 'Test flow', 'Earn 15 Stars'],
       progressStages: ['Disconnected', 'Connected'],
+      learningInput: {
+        "experimentGoal": "Set the pump so water flows steadily up to the tank.",
+        "simulationVariables": [
+          {
+            "name": "pressure",
+            "label": "Pump pressure",
+            "min": 1,
+            "max": 5,
+            "initial": 1,
+            "optimalValue": 3,
+            "unit": "bar",
+            "explanation": "Too low and the water cannot rise. Too high and the pipe leaks."
+          },
+          {
+            "name": "valve",
+            "label": "Valve opening",
+            "min": 1,
+            "max": 4,
+            "initial": 4,
+            "optimalValue": 3,
+            "unit": "turns",
+            "explanation": "A valve that is too closed blocks the flow, and one too open lets it rush out."
+          }
+        ]
+      },
     },
   },
   {
@@ -1038,6 +1469,31 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'Bouncy wants to see how rain travels in a loop.',
       rewardSteps: ['Stack 4 stages', 'Earn 12 Stars'],
       progressStages: ['1/4', '4/4'],
+      learningInput: {
+        "isSequence": true,
+        "visualItems": [
+          {
+            "label": "Evaporation",
+            "emoji": "♨️",
+            "caption": "The Sun heats water into vapour"
+          },
+          {
+            "label": "Condensation",
+            "emoji": "☁️",
+            "caption": "Vapour cools into clouds"
+          },
+          {
+            "label": "Precipitation",
+            "emoji": "🌧️",
+            "caption": "Water falls as rain or snow"
+          },
+          {
+            "label": "Collection",
+            "emoji": "🌊",
+            "caption": "Water gathers in rivers and seas"
+          }
+        ]
+      },
     },
   },
   {
@@ -1107,6 +1563,35 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'AI-generated from Chapter 3 diagram.',
       rewardSteps: ['Explore leaf', 'Answer 3 questions'],
       progressStages: ['Explore', 'Identify'],
+      learningInput: {
+        "diagramTitle": "Inside a Leaf",
+        "diagramParts": [
+          {
+            "id": "sun",
+            "label": "Sunlight",
+            "description": "Gives the leaf energy to make food.",
+            "emoji": "☀️"
+          },
+          {
+            "id": "stomata",
+            "label": "Stomata",
+            "description": "Tiny holes that let air move in and out.",
+            "emoji": "💨"
+          },
+          {
+            "id": "chloro",
+            "label": "Chlorophyll",
+            "description": "The green substance that traps sunlight.",
+            "emoji": "🍃"
+          },
+          {
+            "id": "glucose",
+            "label": "Glucose",
+            "description": "The sugary food the leaf makes.",
+            "emoji": "🍬"
+          }
+        ]
+      },
     },
   },
   {
@@ -1140,6 +1625,22 @@ export const SEED_ACTIVITY_BANK: ActivityItem[] = [
       scenario: 'AI-generated from Class 5 Math Chapter 4.',
       rewardSteps: ['Build 3 wholes', 'Earn 12 Stars'],
       progressStages: ['Half', 'Quarter', 'Whole'],
+      learningInput: {
+        "interactiveComponents": [
+          {
+            "name": "1/2",
+            "description": "Half of the pizza"
+          },
+          {
+            "name": "1/4",
+            "description": "One slice out of four equal slices"
+          },
+          {
+            "name": "1/8",
+            "description": "One slice out of eight equal slices"
+          }
+        ]
+      },
     },
   },
 ];
@@ -1673,7 +2174,7 @@ export const SEED_ADMIN_SETTINGS: AdminSettings = {
   },
   generalSettings: {
     appName: 'VarchLearn',
-    supportMessage: 'Simulated Frontend Environment — Ready for Backend API Integration',
+    supportMessage: 'Need help? Contact your school administrator.',
     academicYear: '2026–2027',
   },
 };

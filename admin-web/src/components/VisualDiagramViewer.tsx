@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Eye,
   Info,
@@ -14,6 +14,8 @@ import {
   VisualDiagramNode,
   VisualDiagramConnection,
 } from '../../../shared/types';
+import { resolveDiagram } from '../../../shared/utils/illustrations';
+import { sanitizeSvgForBrowser } from './VisualQuestionCard';
 
 export interface VisualDiagramNodeItem {
   id: string;
@@ -38,7 +40,11 @@ export interface VisualDiagramViewerProps {
   /** Fallback properties if full VisualLearningData is not supplied */
   title?: string;
   description?: string;
-  visualType?: 'annotated_diagram' | 'process_flow' | 'concept_map' | 'comparison_chart';
+  visualType?: 'annotated_diagram' | 'process_flow' | 'concept_map' | 'comparison_chart' | 'cycle_diagram' | 'cause_and_effect' | 'classification_tree';
+  imageUrl?: string;
+  svgMarkup?: string;
+  onGenerateSvg?: () => void;
+  generatingSvg?: boolean;
   nodes?: VisualDiagramNodeItem[] | VisualDiagramNode[];
   connections?: VisualDiagramConnectionItem[] | VisualDiagramConnection[];
   instructions?: string;
@@ -56,6 +62,10 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
   title: propTitle,
   description: propDescription,
   visualType: propVisualType,
+  imageUrl: propImageUrl,
+  svgMarkup: propSvgMarkup,
+  onGenerateSvg,
+  generatingSvg = false,
   nodes: propNodes,
   connections: propConnections,
   instructions: propInstructions,
@@ -67,6 +77,8 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
   const title = data?.title || propTitle || 'Interactive Visual Diagram';
   const description = data?.description || propDescription || 'Interactive structural model with inspection hotspots.';
   const visualType = data?.visualType || propVisualType || 'annotated_diagram';
+  const effectiveImageUrl = (data as any)?.imageUrl || (data as any)?.illustrationUrl || propImageUrl;
+  const safeCustomSvg = sanitizeSvgForBrowser(propSvgMarkup || (data as any)?.svgMarkup);
   const instructions =
     data?.instructions ||
     propInstructions ||
@@ -74,55 +86,51 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
   const inspectionTasks = data?.inspectionTasks || propInspectionTasks || [];
   const challenge = data?.challenge || propChallenge;
 
-  // Normalize nodes with defensive coordinates
-  const rawNodes: any[] = data?.nodes || propNodes || [];
-  const nodes: VisualDiagramNode[] = rawNodes.map((n, idx) => {
-    // If coordinates missing, assign deterministic layout based on visualType
-    let defaultX = 50;
-    let defaultY = 50;
-    if (visualType === 'process_flow') {
-      defaultX = 15 + (idx * 70) / Math.max(1, rawNodes.length - 1);
-      defaultY = 50;
-    } else if (visualType === 'concept_map') {
-      if (idx === 0) {
-        defaultX = 50;
-        defaultY = 50;
-      } else {
-        const angle = ((idx - 1) * 2 * Math.PI) / Math.max(1, rawNodes.length - 1);
-        defaultX = 50 + 35 * Math.cos(angle);
-        defaultY = 50 + 32 * Math.sin(angle);
-      }
-    } else if (visualType === 'comparison_chart') {
-      defaultX = idx % 2 === 0 ? 30 : 70;
-      defaultY = 25 + Math.floor(idx / 2) * 35;
-    } else {
-      // annotated_diagram default grid
-      defaultX = 22 + (idx % 2) * 56;
-      defaultY = 22 + Math.floor(idx / 2) * 48;
-    }
+  const isSafeLocalOrDataImage =
+    typeof effectiveImageUrl === 'string' &&
+    (effectiveImageUrl.startsWith('data:image/') ||
+      effectiveImageUrl.startsWith('/') ||
+      effectiveImageUrl.includes('localhost'));
+  const [viewMode, setViewMode] = useState<'schematic' | 'illustration'>(
+    isSafeLocalOrDataImage ? 'illustration' : 'schematic'
+  );
+  const [imageError, setImageError] = useState(false);
 
-    return {
-      id: n.id || `node_${idx + 1}`,
-      label: n.label || n.name || `Component ${idx + 1}`,
-      role: n.role || (idx === 0 ? 'Primary Center' : 'Functional Unit'),
-      description: n.description || 'Interconnected system element contributing to operational balance.',
-      x: typeof n.x === 'number' && n.x >= 0 && n.x <= 100 ? n.x : defaultX,
-      y: typeof n.y === 'number' && n.y >= 0 && n.y <= 100 ? n.y : defaultY,
-      color: n.color || (idx === 0 ? '#7041C6' : idx === 1 ? '#0284C7' : idx === 2 ? '#059669' : '#D97706'),
-    };
-  });
+  // Resolve positions with the shared visual engine: artwork hotspots when an illustration fits,
+  // otherwise a collision-free automatic layout. Never relies on the AI's coordinates being sound.
+  const rawNodes: any[] = data?.nodes || propNodes || [];
+  const rawConnsInput: any[] = data?.connections || propConnections || [];
+  const resolved = useMemo(
+    () => resolveDiagram(`${title} ${description}`, rawNodes.map((n: any) => ({ ...n, label: n.label || n.name })), rawConnsInput),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [title, description, JSON.stringify(rawNodes), JSON.stringify(rawConnsInput)]
+  );
+  const illustration = resolved.illustration;
+  const roleFor = (id: string, label: string) => {
+    const raw = rawNodes.find((n: any) => (n.id || '') === id || (n.label || n.name) === label);
+    return raw?.role as string | undefined;
+  };
+  const nodes: VisualDiagramNode[] = resolved.nodes.map((n, idx) => ({
+    id: n.id,
+    label: n.label,
+    role: roleFor(n.id, n.label) || (idx === 0 ? 'Key part' : 'Part'),
+    description: n.description || 'One of the key parts of this diagram.',
+    x: n.x,
+    y: n.y,
+    color: n.color,
+  }));
 
   // Normalize connections
-  const rawConns: any[] = data?.connections || propConnections || [];
+  const rawConns: any[] = illustration ? [] : resolved.edges;
   const connections: VisualDiagramConnection[] =
-    rawConns.length > 0
-      ? rawConns.map((c) => ({
+    illustration ? [] : rawConns.length > 0
+      ? rawConns.map((c: any) => ({
           from: c.from || c.fromId || '',
           to: c.to || c.toId || '',
           label: c.label || '',
           style: c.style || 'solid',
         }))
-      : nodes.length >= 2
+      : nodes.length >= 2 && visualType === 'process_flow'
       ? nodes.slice(0, nodes.length - 1).map((n, i) => ({
           from: n.id,
           to: nodes[i + 1].id,
@@ -157,14 +165,22 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
   // SVG coordinate transformation
   const svgWidth = 620;
   const svgHeight = 320;
-  const toSvgX = (pct: number) => (pct / 100) * (svgWidth - 100) + 50;
-  const toSvgY = (pct: number) => (pct / 100) * (svgHeight - 80) + 40;
+  // With artwork the hotspots live on a centred square picture; otherwise they span the canvas.
+  const artSize = svgHeight;
+  const artX = (svgWidth - artSize) / 2;
+  const toSvgX = (pct: number) => (illustration ? artX + (pct / 100) * artSize : (pct / 100) * (svgWidth - 100) + 50);
+  const toSvgY = (pct: number) => (illustration ? (pct / 100) * artSize : (pct / 100) * (svgHeight - 80) + 40);
+  const artHref = illustration ? `data:image/svg+xml;utf8,${encodeURIComponent(illustration.svg)}` : '';
 
   const typeLabels: Record<string, { label: string; badgeBg: string; badgeText: string }> = {
     annotated_diagram: { label: 'Annotated Diagram', badgeBg: 'bg-amber-100', badgeText: 'text-amber-800' },
     process_flow: { label: 'Process Flowchart', badgeBg: 'bg-blue-100', badgeText: 'text-blue-800' },
     concept_map: { label: 'Relational Concept Map', badgeBg: 'bg-purple-100', badgeText: 'text-purple-800' },
     comparison_chart: { label: 'Comparative Chart', badgeBg: 'bg-emerald-100', badgeText: 'text-emerald-800' },
+    cycle_diagram: { label: 'Cycle Diagram', badgeBg: 'bg-teal-100', badgeText: 'text-teal-800' },
+    cause_and_effect: { label: 'Cause & Effect', badgeBg: 'bg-rose-100', badgeText: 'text-rose-800' },
+    classification_tree: { label: 'Classification Tree', badgeBg: 'bg-indigo-100', badgeText: 'text-indigo-800' },
+    step_sequence: { label: 'Step Sequence', badgeBg: 'bg-sky-100', badgeText: 'text-sky-800' },
   };
 
   const typeBadge = typeLabels[visualType] || typeLabels.annotated_diagram;
@@ -188,8 +204,34 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
           </div>
         </div>
 
-        {/* Inspection progress badge */}
+        {/* View mode toggle & Inspection progress badge */}
         <div className="flex items-center gap-2 text-xs">
+          {isSafeLocalOrDataImage && !imageError && (
+            <div className="flex items-center gap-1 bg-[#F3EEFC] p-0.5 rounded-lg text-[11px] font-bold border border-[#E2D6F8]">
+              <button
+                type="button"
+                onClick={() => setViewMode('illustration')}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
+                  viewMode === 'illustration'
+                    ? 'bg-white text-[#7041C6] shadow-xs'
+                    : 'text-[#64587A] hover:text-[#24163D]'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 text-[#7041C6]" /> Illustration Asset
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('schematic')}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1 ${
+                  viewMode === 'schematic'
+                    ? 'bg-white text-[#7041C6] shadow-xs'
+                    : 'text-[#64587A] hover:text-[#24163D]'
+                }`}
+              >
+                <Layers className="w-3 h-3 text-[#7041C6]" /> Concept Diagram
+              </button>
+            </div>
+          )}
           <span className="text-[11px] font-bold text-[#7041C6] bg-purple-50 px-2.5 py-1 rounded-lg border border-purple-200 flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
             Inspected {inspectedIds.length} of {nodes.length} hotspots
@@ -206,11 +248,91 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
           </p>
         </div>
 
-        {/* Dynamic SVG graphic */}
-        <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E9E0FA] shadow-inner p-2 overflow-hidden">
-          <svg
+        {/* Render custom bespoke SVG, real illustration asset, dynamic schematic, or helpful empty state */}
+        {safeCustomSvg ? (
+          <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E9E0FA] shadow-inner p-3 overflow-hidden flex flex-col items-center gap-2">
+            <div
+              className="w-full [&_svg]:w-full [&_svg]:h-auto [&_svg]:block"
+              role="img"
+              aria-label={title}
+              dangerouslySetInnerHTML={{ __html: safeCustomSvg }}
+            />
+            {onGenerateSvg && (
+              <button
+                type="button"
+                disabled={generatingSvg}
+                onClick={onGenerateSvg}
+                className="px-3 py-1 rounded-lg bg-[#F3EEFC] hover:bg-[#E2D6F8] text-[#5B21B6] text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+              >
+                <Sparkles className="w-3 h-3" /> {generatingSvg ? 'Drawing Diagram...' : 'Redraw Diagram'}
+              </button>
+            )}
+          </div>
+        ) : viewMode === 'illustration' && effectiveImageUrl && !imageError ? (
+          <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E9E0FA] shadow-inner p-2 overflow-hidden flex flex-col items-center">
+            <div className="relative w-full overflow-hidden rounded-lg bg-slate-900/5 group min-h-[220px] flex items-center justify-center">
+              <img
+                src={effectiveImageUrl}
+                alt={title}
+                onError={() => setImageError(true)}
+                className="w-full h-auto max-h-[340px] object-contain mx-auto rounded-lg"
+              />
+              {/* Overlay Hotspot Pins */}
+              <div className="absolute inset-0 pointer-events-none">
+                {nodes.map((node) => {
+                  const isSelected = node.id === selectedNodeId;
+                  return (
+                    <button
+                      key={`overlay-${node.id}`}
+                      type="button"
+                      style={{ left: `${Math.max(12, Math.min(88, node.x))}%`, top: `${Math.max(12, Math.min(88, node.y))}%` }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectNode(node);
+                      }}
+                      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold shadow-md transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#7041C6] text-white ring-2 ring-white scale-110'
+                          : 'bg-white/95 text-[#24163D] hover:bg-[#FAF8FF] border border-[#E2D6F8]'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      {node.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="w-full flex items-center justify-between pt-2 px-1 text-[11px] text-[#64587A]">
+              <span>💡 Click any hotspot on the illustration to inspect its textbook definition below.</span>
+              <span className="font-semibold text-emerald-700">✓ Educational Illustration Loaded</span>
+            </div>
+          </div>
+        ) : nodes.length === 0 && !illustration ? (
+          <div className="w-full max-w-2xl bg-white rounded-xl border-2 border-dashed border-[#D9C7F7] p-8 flex flex-col items-center justify-center text-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-[#F3EEFC] flex items-center justify-center text-[#7041C6]">
+              <Sparkles className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 max-w-md">
+              <p className="text-sm font-extrabold text-[#39245F]">No schematic hotspots returned for this topic yet</p>
+              <p className="text-xs text-[#64587A]">Generate a rich, grade-appropriate inline SVG diagram right here for <strong>{title}</strong>.</p>
+            </div>
+            {onGenerateSvg && (
+              <button
+                type="button"
+                disabled={generatingSvg}
+                onClick={onGenerateSvg}
+                className="px-4 py-2 rounded-xl bg-[#7041C6] hover:bg-[#5B21B6] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> {generatingSvg ? 'Drawing Picture...' : 'Generate Illustrated Diagram'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E9E0FA] shadow-inner p-2 overflow-hidden">
+            <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            className="w-full h-auto max-h-[300px] select-none"
+            className="w-full h-auto max-h-[340px] select-none"
             style={{ filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.03))' }}
           >
             <defs>
@@ -233,8 +355,12 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
               </filter>
             </defs>
 
+            {illustration ? (
+              <image href={artHref} x={artX} y={0} width={artSize} height={artSize} preserveAspectRatio="xMidYMid meet" />
+            ) : null}
+
             {/* Background Grid Pattern */}
-            <g opacity="0.15">
+            <g opacity="0.15" style={{ display: illustration ? 'none' : undefined }}>
               {Array.from({ length: 8 }).map((_, i) => (
                 <line
                   key={`v-${i}`}
@@ -324,6 +450,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
               const isSelected = node.id === selectedNodeId;
               const isInspected = inspectedIds.includes(node.id);
               const themeColor = node.color || '#7041C6';
+              const k = illustration ? 0.62 : 1; // smaller markers over artwork
 
               return (
                 <g
@@ -337,7 +464,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
                     <circle
                       cx={cx}
                       cy={cy}
-                      r="26"
+                      r={26 * k}
                       fill={themeColor}
                       opacity="0.25"
                       className="animate-pulse"
@@ -348,7 +475,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
                   <circle
                     cx={cx}
                     cy={cy}
-                    r={isSelected ? '20' : '18'}
+                    r={(isSelected ? 20 : 18) * k}
                     fill="#FFFFFF"
                     stroke={isSelected ? themeColor : isInspected ? '#10B981' : '#CBD5E1'}
                     strokeWidth={isSelected ? '3.5' : '2'}
@@ -359,7 +486,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
                   <circle
                     cx={cx}
                     cy={cy}
-                    r={isSelected ? '10' : '8'}
+                    r={(isSelected ? 10 : 8) * k}
                     fill={isInspected ? '#10B981' : themeColor}
                   />
 
@@ -377,7 +504,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
                   )}
 
                   {/* Node label box */}
-                  <g transform={`translate(${cx}, ${cy + 24})`}>
+                  <g transform={`translate(${cx}, ${cy + 24 * k + (illustration ? 2 : 0)})`}>
                     <rect
                       x={-node.label.length * 3.8 - 8}
                       y="-8"
@@ -406,6 +533,7 @@ export const VisualDiagramViewer: React.FC<VisualDiagramViewerProps> = ({
             })}
           </svg>
         </div>
+        )}
       </div>
 
       {/* Interactive Detail Drawer for Selected Node */}

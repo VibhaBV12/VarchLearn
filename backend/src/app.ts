@@ -6,6 +6,7 @@ import { ENV } from './config/env';
 import { swaggerSpec } from './config/swagger';
 import apiRouter from './routes';
 import { errorHandler } from './middleware/errorHandler';
+import { MetricsService } from './services/telemetry/metrics.service';
 
 export function createApp() {
   const app = express();
@@ -29,6 +30,25 @@ export function createApp() {
 
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', service: 'varchlearn-backend', port: ENV.port });
+  });
+
+  app.get('/metrics', (req, res) => {
+    const secret = process.env.METRICS_AUTH_SECRET;
+    if (secret) {
+      const authHeader = req.headers.authorization;
+      const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.query.secret;
+      if (token !== secret) {
+        return res.status(401).send('# Unauthorized: Invalid metrics scrape authorization token\n');
+      }
+    }
+
+    try {
+      const text = MetricsService.getInstance().toPrometheusText();
+      res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+      res.send(text);
+    } catch (err: any) {
+      res.status(500).send(`# Scrape error: ${err?.message || 'unknown error'}\n`);
+    }
   });
 
   app.use('/api/v1/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));

@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7.2-alpine
+    container_name: varchlearn-redis
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --tcp-backlog 511
+      --timeout 300
+    ports:
+      - "6379:6379"
+    volumes:
+      - varchlearn_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - varchlearn-network
+
+volumes:
+  varchlearn_redis_data:
+    driver: local
+
+networks:
+  varchlearn-network:
+    driver: bridge

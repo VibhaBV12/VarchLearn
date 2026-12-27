@@ -13,6 +13,10 @@ import { StudentAnalysisPage } from './pages/StudentAnalysisPage';
 import { ClassAnalysisPage } from './pages/ClassAnalysisPage';
 import { ProgressAnalysisPage } from './pages/ProgressAnalysisPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { LearningSpaceWizardPage } from './pages/LearningSpaceWizardPage';
+import { QuizzesSpacesPage } from './pages/QuizzesSpacesPage';
+import { DesktopQuizRunnerPage } from './pages/DesktopQuizRunnerPage';
+import { InsightsOverviewPage } from './pages/InsightsOverviewPage';
 
 const AdminRoutes: React.FC = () => {
   const { isAuthenticated, authLoading } = useAdmin();
@@ -31,8 +35,12 @@ const AdminRoutes: React.FC = () => {
 
   return (
     <Routes>
+      <Route path="take-quiz/:assessmentId" element={<DesktopQuizRunnerPage isShareMode={false} />} />
       <Route path="/" element={<AdminLayout />}>
         <Route index element={<DashboardPage />} />
+        <Route path="create-space" element={<LearningSpaceWizardPage />} />
+        <Route path="quizzes" element={<QuizzesSpacesPage />} />
+        <Route path="insights" element={<InsightsOverviewPage />} />
         <Route path="classes-students" element={<ClassStudentManagementPage />} />
         <Route path="assessments" element={<AssessmentsPage />} />
         <Route path="activity-bank" element={<ActivityBankPage />} />
@@ -52,7 +60,10 @@ export default function App() {
   return (
     <AdminProvider>
       <BrowserRouter>
-        <AdminRoutes />
+        <Routes>
+          <Route path="/quiz/:assessmentId" element={<DesktopQuizRunnerPage isShareMode={true} />} />
+          <Route path="/*" element={<AdminRoutes />} />
+        </Routes>
       </BrowserRouter>
     </AdminProvider>
   );

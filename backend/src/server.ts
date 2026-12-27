@@ -1,5 +1,11 @@
+import dns from 'dns';
 import { createApp } from './app';
 import { ENV } from './config/env';
+
+// Prioritize IPv4 over IPv6 on Windows to prevent getaddrinfo ENOTFOUND
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {}
 
 const app = createApp();
 

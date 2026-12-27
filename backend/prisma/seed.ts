@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { PrismaClient, ApprovalStatus } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import {
@@ -98,7 +99,26 @@ async function main() {
   for (const act of SEED_ACTIVITY_BANK) {
     await prisma.activity.upsert({
       where: { id: act.id },
-      update: {},
+      // Built-in content is refreshed on every seed so games always get their latest lesson data.
+      update: {
+        customization: act.customization as any,
+        ...(act.questions
+          ? {
+              questions: {
+                deleteMany: {},
+                create: act.questions.map((q, idx) => ({
+                  type: q.type,
+                  prompt: q.prompt,
+                  options: q.options,
+                  correctIndex: q.correctIndex,
+                  hint: q.hint,
+                  explanation: q.explanation,
+                  orderIndex: idx,
+                })),
+              },
+            }
+          : {}),
+      },
       create: {
         id: act.id,
         name: act.name,
@@ -117,7 +137,7 @@ async function main() {
         approvalStatus: mapApprovalStatus(act.approvalStatus),
         textbookSource: act.textbookSource,
         aiGenerated: act.aiGenerated,
-        generationSource: act.aiGenerated ? 'development_fallback' : 'manual',
+        generationSource: act.aiGenerated ? 'ai_groq' : 'manual',
         estimatedMinutes: act.estimatedMinutes,
         starReward: act.starReward,
         customization: act.customization as any,

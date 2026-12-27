@@ -1,321 +1,337 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, TextInput, StyleSheet } from 'react-native';
+import React, { useMemo, useRef, useState } from 'react';
+import { Animated, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { ActivityItem } from '../../../../../shared/types';
-import { VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import { MODALITY_META, VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import { hashSeed, makeWordSearch, seededRng, shuffled, shuffledDifferent } from '../../../../../shared/utils/visualEngine';
 import { PrimaryButton } from '../PrimaryButton';
+import { Card, Coach, FeedbackPanel, MissingContent, StepProgress, Tappable, useShake } from '../ui/GameKit';
+import { QuestionSetRunner } from './QuestionSetRunner';
+import { readBlanks, readCrossword, readSentence, readTermPairs, readWordSearchWords } from './gameData';
 
 interface GameProps {
   activity: ActivityItem;
   onComplete: (correct: number, total: number) => void;
 }
 
-// 1. Sentence Builder (matches reference image: "Arrange the words correctly!")
+const ACCENT = MODALITY_META.read_write.color;
+
+// ---------------------------------------------------------------------------
+// Sentence Builder
+// ---------------------------------------------------------------------------
+
 const SentenceBuilderGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const passage = activity.customization.learningInput?.readingPassage;
-  const target =
-    activity.customization.learningInput?.sentenceBuilderTarget &&
-    activity.customization.learningInput.sentenceBuilderTarget.length >= 3
-      ? activity.customization.learningInput.sentenceBuilderTarget
-      : ['Green', 'leaves', 'make', 'food'];
-
-  const bank =
-    activity.customization.learningInput?.sentenceBuilderScrambled &&
-    activity.customization.learningInput.sentenceBuilderScrambled.length >= 3
-      ? activity.customization.learningInput.sentenceBuilderScrambled
-      : ['make', 'Green', 'food', 'leaves'];
-
-  const [placed, setPlaced] = useState<string[]>([]);
-
-  const handlePick = (word: string) => {
-    if (placed.includes(word)) return;
-    setPlaced([...placed, word]);
+  const data = readSentence(activity);
+  const [placed, setPlaced] = useState<number[]>([]); // indices into bank
+  const [tries, setTries] = useState(0);
+  const [done, setDone] = useState<'right' | 'revealed' | null>(null);
+  const { style: shakeStyle, shake } = useShake();
+  if (!data) return <MissingContent what="sentence" />;
+  const words = placed.map((i) => data.bank[i]);
+  const full = placed.length === data.target.length;
+  const check = () => {
+    if (words.join(' ') === data.target.join(' ')) return setDone('right');
+    shake();
+    if (tries >= 1) return setDone('revealed');
+    setTries(1);
+    setPlaced([]);
   };
-
-  const handleCheck = () => {
-    const isCorrect = placed.join(' ') === target.join(' ');
-    onComplete(isCorrect ? 1 : 0, 1);
-  };
-
   return (
     <View style={styles.box}>
-      {passage ? (
-        <View style={styles.passageCard}>
-          <Text style={styles.passageTitle}>Read Winky's Note:</Text>
-          <Text style={styles.passageText}>{passage}</Text>
-        </View>
+      {data.passage ? (
+        <Card style={{ borderColor: ACCENT + '66' }}>
+          <View style={styles.row}>
+            <Ionicons name="book" size={16} color={ACCENT} />
+            <Text style={[styles.cardTitle, { color: ACCENT }]}>Read first</Text>
+          </View>
+          <Text style={styles.passage}>{data.passage}</Text>
+        </Card>
       ) : null}
-      <Text style={styles.heading}>Arrange the words correctly!</Text>
-      <View style={styles.slotsRow}>
-        {target.map((_: string, i: number) => (
-          <TouchableOpacity
-            key={i}
-            style={styles.slotBox}
-            onPress={() => {
-              if (placed[i]) {
-                setPlaced(placed.filter((_: string, idx: number) => idx !== i));
-              }
-            }}
-          >
-            <Text style={styles.slotText}>{placed[i] || '____'}</Text>
-          </TouchableOpacity>
+      <Coach icon="create" tint={ACCENT} text="Tap the words in order to build a true sentence." />
+      <Animated.View style={[styles.slots, shakeStyle]}>
+        {data.target.map((_, i) => (
+          <Tappable key={i} disabled={!placed[i] && placed[i] !== 0 || done !== null} onPress={() => setPlaced(placed.filter((_, k) => k !== i))} style={[styles.slot, placed[i] !== undefined && styles.slotFilled]}>
+            <Text style={styles.slotText}>{placed[i] !== undefined ? data.bank[placed[i]] : ''}</Text>
+          </Tappable>
+        ))}
+      </Animated.View>
+      <View style={styles.tiles}>
+        {data.bank.map((w, i) => (
+          <Tappable key={`${w}-${i}`} disabled={placed.includes(i) || done !== null} onPress={() => setPlaced([...placed, i])} style={[styles.tile, placed.includes(i) && { opacity: 0.25 }]}>
+            <Text style={styles.tileText}>{w}</Text>
+          </Tappable>
         ))}
       </View>
-      <View style={styles.tilesRow}>
-        {bank.map((w: string) => {
-          const used = placed.includes(w);
-          return (
-            <TouchableOpacity
-              key={w}
-              disabled={used}
-              onPress={() => handlePick(w)}
-              style={[styles.wordTile, used && styles.wordTileUsed]}
-            >
-              <Text style={styles.wordTileText}>{w}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-      <PrimaryButton
-        title="Check"
-        disabled={placed.length < target.length}
-        onPress={handleCheck}
-      />
+      {tries === 1 && !done ? <FeedbackPanel kind="wrong" title="Not quite" text="Read the sentence out loud. Does it make sense? Try once more." /> : null}
+      {done ? (
+        <FeedbackPanel kind={done === 'right' ? 'correct' : 'info'} title={done === 'right' ? 'That reads perfectly!' : 'Here is the sentence'} text={data.target.join(' ')} actionLabel="Continue" onAction={() => onComplete(done === 'right' && tries === 0 ? 1 : 0, 1)} />
+      ) : (
+        <PrimaryButton title="Check sentence" disabled={!full} onPress={check} />
+      )}
     </View>
   );
 };
 
-// 2. Word Connect
+// ---------------------------------------------------------------------------
+// Word Connect
+// ---------------------------------------------------------------------------
+
 const WordConnectGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const pairs =
-    exp?.termPairs && exp.termPairs.length >= 2
-      ? exp.termPairs.map((tp: any) => ({ word: tp.term, meaning: tp.definition }))
-      : exp?.vocabularyNotes && exp.vocabularyNotes.length >= 2
-      ? exp.vocabularyNotes.map((vn: any) => ({ word: vn.term, meaning: vn.definition }))
-      : [
-          { word: 'Sprout', meaning: 'A baby plant starting to grow' },
-          { word: 'Observe', meaning: 'To look carefully at something' },
-          { word: 'Bright', meaning: 'Full of light' },
-        ];
-  const [selectedWord, setSelectedWord] = useState<string | null>(null);
+  const pairs = readTermPairs(activity);
+  const defs = useMemo(() => (pairs ? shuffledDifferent(pairs.map((p) => p.term), seededRng(hashSeed(activity.id + 'd'))) : []), [pairs, activity.id]);
+  const [selected, setSelected] = useState<string | null>(null);
   const [matched, setMatched] = useState<string[]>([]);
-
-  const handleMeaning = (wordKey: string) => {
-    if (!selectedWord) return;
-    if (selectedWord === wordKey && !matched.includes(wordKey)) {
-      const next = [...matched, wordKey];
+  const [misses, setMisses] = useState(0);
+  const [wrongTerm, setWrongTerm] = useState<string | null>(null);
+  const { style: shakeStyle, shake } = useShake();
+  if (!pairs) return <MissingContent what="word pairs" />;
+  const byTerm = new Map(pairs.map((p) => [p.term, p]));
+  const pickDef = (term: string) => {
+    if (!selected || matched.includes(term)) return;
+    if (selected === term) {
+      const next = [...matched, term];
       setMatched(next);
-      setSelectedWord(null);
-      if (next.length === pairs.length) {
-        setTimeout(() => onComplete(pairs.length, pairs.length), 300);
-      }
+      setSelected(null);
+      setWrongTerm(null);
     } else {
-      setSelectedWord(null);
+      setMisses((m) => m + 1);
+      setWrongTerm(term);
+      shake();
+      setSelected(null);
     }
   };
-
+  const all = matched.length === pairs.length;
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Tap a word, then tap its matching meaning!</Text>
-      <View style={styles.connectCols}>
+      <Coach icon="link" tint={ACCENT} text="Tap a word, then tap its meaning." />
+      <StepProgress current={matched.length} total={pairs.length} color={ACCENT} label={`${matched.length} of ${pairs.length} matched`} />
+      <Animated.View style={[styles.cols, shakeStyle]}>
         <View style={styles.col}>
-          {pairs.map((p: any) => (
-            <TouchableOpacity
-              key={p.word}
-              disabled={matched.includes(p.word)}
-              onPress={() => setSelectedWord(p.word)}
-              style={[
-                styles.connectBtn,
-                selectedWord === p.word && styles.connectSelected,
-                matched.includes(p.word) && styles.connectDone,
-              ]}
-            >
-              <Text style={styles.connectText}>{p.word}</Text>
-            </TouchableOpacity>
+          {pairs.map((p) => (
+            <Tappable key={p.term} disabled={matched.includes(p.term)} onPress={() => { setSelected(p.term); setWrongTerm(null); }} style={[styles.connect, selected === p.term && { borderColor: ACCENT, backgroundColor: ACCENT + '18' }, matched.includes(p.term) && styles.connectDone]}>
+              <Text style={styles.connectTerm}>{p.term}</Text>
+            </Tappable>
           ))}
         </View>
         <View style={styles.col}>
-          {[...pairs].reverse().map((p: any) => (
-            <TouchableOpacity
-              key={p.word}
-              disabled={matched.includes(p.word)}
-              onPress={() => handleMeaning(p.word)}
-              style={[styles.connectBtn, matched.includes(p.word) && styles.connectDone]}
-            >
-              <Text style={styles.connectMeaning}>{p.meaning}</Text>
-            </TouchableOpacity>
+          {defs.map((term) => (
+            <Tappable key={term} disabled={matched.includes(term)} onPress={() => pickDef(term)} style={[styles.connect, matched.includes(term) && styles.connectDone, wrongTerm === term && { borderColor: '#DC2626', backgroundColor: '#FEF2F2' }]}>
+              <Text style={styles.connectDef}>{byTerm.get(term)!.definition}</Text>
+            </Tappable>
           ))}
         </View>
-      </View>
+      </Animated.View>
+      {all ? <FeedbackPanel kind="correct" title="All matched!" text={misses === 0 ? 'Not a single slip.' : `You matched them all with ${misses} slip${misses > 1 ? 's' : ''}.`} actionLabel="Continue" onAction={() => onComplete(Math.max(0, pairs.length - misses), pairs.length)} /> : null}
     </View>
   );
 };
 
-// 3. Crossword Challenge
-const CrosswordChallengeGame: React.FC<GameProps> = ({ onComplete }) => {
-  const [ans1, setAns1] = useState('');
-  const [ans2, setAns2] = useState('');
+// ---------------------------------------------------------------------------
+// Crossword Challenge: clue + letter boxes
+// ---------------------------------------------------------------------------
 
-  const handleSubmit = () => {
-    let score = 0;
-    if (ans1.trim().toUpperCase() === 'ROOT') score++;
-    if (ans2.trim().toUpperCase() === 'LEAF') score++;
-    onComplete(score, 2);
+const CrosswordGame: React.FC<GameProps> = ({ activity, onComplete }) => {
+  const clues = readCrossword(activity);
+  const [i, setI] = useState(0);
+  const [text, setText] = useState('');
+  const [tries, setTries] = useState(0);
+  const [revealed, setRevealed] = useState(0);
+  const [state, setState] = useState<'idle' | 'right' | 'shown'>('idle');
+  const [score, setScore] = useState(0);
+  const input = useRef<TextInput>(null);
+  const { style: shakeStyle, shake } = useShake();
+  if (!clues) return <MissingContent what="clues" />;
+  const c = clues[i];
+  const letters = c.answer.split('');
+  const shown = letters.map((l, k) => (k < revealed ? l : text[k] ?? ''));
+
+  const check = () => {
+    if (text.toUpperCase() === c.answer) {
+      if (tries === 0 && revealed === 0) setScore((s) => s + 1);
+      setState('right');
+    } else {
+      shake();
+      if (tries >= 1) setState('shown');
+      setTries((t) => t + 1);
+    }
   };
-
+  const next = () => {
+    if (i + 1 >= clues.length) return onComplete(score, clues.length);
+    setI(i + 1);
+    setText('');
+    setTries(0);
+    setRevealed(0);
+    setState('idle');
+  };
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Read the clues and type the 4-letter plant words!</Text>
-      <View style={styles.passageCard}>
-        <Text style={styles.passageTitle}>1 Across (4 letters): Absorbs water underground</Text>
-        <TextInput
-          style={styles.textInput}
-          placeholder="Type 4-letter word (ROOT)"
-          value={ans1}
-          onChangeText={setAns1}
-          autoCapitalize="characters"
-          maxLength={4}
-        />
-        <Text style={[styles.passageTitle, { marginTop: 10 }]}>
-          2 Down (4 letters): Green part that uses sunlight
-        </Text>
-        <TextInput
-          style={styles.textInput}
-          placeholder="Type 4-letter word (LEAF)"
-          value={ans2}
-          onChangeText={setAns2}
-          autoCapitalize="characters"
-          maxLength={4}
-        />
-      </View>
-      <PrimaryButton title="Submit Crossword" onPress={handleSubmit} />
+      <StepProgress current={i + (state !== 'idle' ? 1 : 0)} total={clues.length} color={ACCENT} label={`Clue ${i + 1} of ${clues.length}`} />
+      <Card style={{ borderColor: ACCENT + '66' }}>
+        <Text style={styles.clueTag}>{letters.length} LETTERS</Text>
+        <Text style={styles.clueText}>{c.clue}</Text>
+      </Card>
+      <Animated.View style={shakeStyle}>
+        <Tappable onPress={() => input.current?.focus()} style={styles.boxes}>
+          {letters.map((l, k) => (
+            <View key={k} style={[styles.letterBox, !!shown[k] && styles.letterFilled, state === 'right' && styles.letterOk, state === 'shown' && styles.letterShown]}>
+              <Text style={styles.letterText}>{state === 'shown' ? l : shown[k]}</Text>
+            </View>
+          ))}
+        </Tappable>
+      </Animated.View>
+      <TextInput
+        ref={input}
+        style={styles.hiddenInput}
+        value={text}
+        onChangeText={(t) => setText(t.replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, letters.length))}
+        autoCapitalize="characters"
+        autoCorrect={false}
+        maxLength={letters.length}
+        editable={state === 'idle'}
+        placeholder="Tap the boxes, then type your answer"
+        placeholderTextColor={VARCHLEARN_COLORS.textMuted}
+      />
+      {state === 'idle' ? (
+        <View style={styles.row2}>
+          <PrimaryButton title="Check" disabled={text.length < letters.length} onPress={check} style={{ flex: 1 }} />
+          <PrimaryButton title="Hint" variant="secondary" disabled={revealed >= letters.length - 1} onPress={() => setRevealed((r) => r + 1)} style={{ paddingHorizontal: 18 }} />
+        </View>
+      ) : (
+        <FeedbackPanel kind={state === 'right' ? 'correct' : 'info'} title={state === 'right' ? 'Yes!' : `The answer is ${c.answer}`} actionLabel={i + 1 >= clues.length ? 'Finish' : 'Next clue'} onAction={next} />
+      )}
+      {tries === 1 && state === 'idle' ? <FeedbackPanel kind="wrong" title="Not quite" text="Check each letter, or tap Hint for a free letter." /> : null}
     </View>
   );
 };
 
-// 4. Missing Word
+// ---------------------------------------------------------------------------
+// Missing Word
+// ---------------------------------------------------------------------------
+
 const MissingWordGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const blankItem = exp?.fillInBlanks?.[0];
+  const items = readBlanks(activity);
+  const [i, setI] = useState(0);
   const [picked, setPicked] = useState<string | null>(null);
-
-  const sentence = blankItem?.sentenceWithBlank || 'Green leaves need water, air, and ______ to make food for the plant.';
-  const answer = blankItem?.blankAnswer || 'sunlight';
-  const options = blankItem?.options?.length ? blankItem.options : ['sunlight', 'pebbles', 'plastic'];
-
+  const [checked, setChecked] = useState(false);
+  const [score, setScore] = useState(0);
+  const { style: shakeStyle, shake } = useShake();
+  const opts = useMemo(() => (items ? shuffled(items[i].options, seededRng(hashSeed(activity.id + i))) : []), [items, i, activity.id]);
+  if (!items) return <MissingContent what="sentences" />;
+  const it = items[i];
+  const right = picked?.toLowerCase() === it.answer.toLowerCase();
+  const [before, after] = it.sentence.split(/_{2,}/);
+  const check = () => {
+    setChecked(true);
+    if (right) setScore((s) => s + 1);
+    else shake();
+  };
+  const next = () => {
+    if (i + 1 >= items.length) return onComplete(score, items.length);
+    setI(i + 1);
+    setPicked(null);
+    setChecked(false);
+  };
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Pick the missing word:</Text>
-      <View style={styles.passageCard}>
-        <Text style={styles.passageText}>
-          {sentence.includes('____') ? (
-            <>
-              {sentence.split(/____+/)[0]}
-              <Text style={{ fontWeight: '900', color: VARCHLEARN_COLORS.primary }}>
-                {picked || '______'}
-              </Text>
-              {sentence.split(/____+/)[1] || ''}
-            </>
-          ) : (
-            sentence
-          )}
-        </Text>
-      </View>
-      <View style={styles.tilesRow}>
-        {options.map((o: string) => (
-          <TouchableOpacity
-            key={o}
-            onPress={() => setPicked(o)}
-            style={[styles.wordTile, picked === o && styles.connectSelected]}
-          >
-            <Text style={styles.wordTileText}>{o}</Text>
-          </TouchableOpacity>
+      <StepProgress current={i + (checked ? 1 : 0)} total={items.length} color={ACCENT} label={`Sentence ${i + 1} of ${items.length}`} />
+      <Coach icon="text" tint={ACCENT} text="Pick the word that fits best." />
+      <Animated.View style={shakeStyle}>
+        <Card>
+          <Text style={styles.sentence}>
+            {before}
+            <Text style={[styles.gap, checked && { color: right ? '#16A34A' : '#DC2626' }]}>{checked ? it.answer : picked ?? '_____'}</Text>
+            {after}
+          </Text>
+        </Card>
+      </Animated.View>
+      <View style={styles.tiles}>
+        {opts.map((o) => (
+          <Tappable key={o} disabled={checked} onPress={() => setPicked(o)} style={[styles.tile, picked === o && { borderColor: ACCENT, backgroundColor: ACCENT + '18' }, checked && o === it.answer && styles.connectDone, checked && picked === o && o !== it.answer && { borderColor: '#DC2626', backgroundColor: '#FEF2F2' }]}>
+            <Text style={styles.tileText}>{o}</Text>
+          </Tappable>
         ))}
       </View>
-      <PrimaryButton
-        title="Check"
-        disabled={!picked}
-        onPress={() => onComplete(picked && picked.toLowerCase() === answer.toLowerCase() ? 1 : 0, 1)}
-      />
+      {checked ? (
+        <FeedbackPanel kind={right ? 'correct' : 'wrong'} title={right ? 'Correct!' : 'Not quite'} text={`${before}${it.answer}${after}`} actionLabel={i + 1 >= items.length ? 'Finish' : 'Next sentence'} onAction={next} />
+      ) : (
+        <PrimaryButton title="Check" disabled={!picked} onPress={check} />
+      )}
     </View>
   );
 };
 
-// 5. Reading Detective
-const ReadingDetectiveGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const passage =
-    exp?.structuredPassage ||
-    activity.customization.learningInput?.readingPassage ||
-    'Every morning at 7 AM, Maya visits the school rooftop garden and measures the tallest tomato sprout.';
-  const q = activity.questions?.[0];
-  const prompt = q?.prompt || 'When does Maya visit the rooftop garden?';
-  const options = q?.options || ['At 7 AM', 'At midnight', 'Only on Sundays'];
-  const correctIdx = q?.correctIndex ?? 0;
+// ---------------------------------------------------------------------------
+// Word Search: a real, procedurally generated grid
+// ---------------------------------------------------------------------------
 
-  return (
-    <View style={styles.box}>
-      <View style={styles.passageCard}>
-        <Text style={styles.passageTitle}>Read the Passage Carefully:</Text>
-        <Text style={styles.passageText}>{passage}</Text>
-      </View>
-      <Text style={styles.heading}>{prompt}</Text>
-      {options.map((opt: string, idx: number) => (
-        <TouchableOpacity
-          key={opt}
-          style={styles.connectBtn}
-          onPress={() => onComplete(idx === correctIdx ? 1 : 0, 1)}
-        >
-          <Text style={styles.connectText}>{opt}</Text>
-        </TouchableOpacity>
-      ))}
-    </View>
-  );
-};
-
-// 6. Word Search
-const WordSearchGame: React.FC<GameProps> = ({ onComplete }) => {
-  const grid = [
-    ['L', 'E', 'A', 'F', 'X'],
-    ['R', 'O', 'O', 'T', 'Q'],
-    ['S', 'U', 'N', 'M', 'Z'],
-  ];
-  const words = ['LEAF', 'ROOT', 'SUN'];
+const WordSearchGame: React.FC<GameProps> = ({ activity, onComplete }) => {
+  const words = readWordSearchWords(activity);
+  const ws = useMemo(() => (words ? makeWordSearch(words, activity.id, activity.difficulty) : null), [words, activity.id, activity.difficulty]);
+  const [start, setStart] = useState<{ r: number; c: number } | null>(null);
   const [found, setFound] = useState<string[]>([]);
+  const { style: shakeStyle, shake } = useShake();
+  if (!ws) return <MissingContent what="words" />;
+  const foundCells = new Set(ws.placements.filter((p) => found.includes(p.word)).flatMap((p) => p.cells.map((c) => `${c.r},${c.c}`)));
+  const cell = Math.min(46, Math.floor(330 / ws.size));
 
-  const toggleRowWord = (rowIdx: number) => {
-    const w = words[rowIdx];
-    if (!found.includes(w)) {
-      const next = [...found, w];
+  const tap = (r: number, c: number) => {
+    if (!start) return setStart({ r, c });
+    if (start.r === r && start.c === c) return setStart(null);
+    const hit = ws.placements.find((p) => {
+      const a = p.cells[0];
+      const z = p.cells[p.cells.length - 1];
+      return (a.r === start.r && a.c === start.c && z.r === r && z.c === c) || (z.r === start.r && z.c === start.c && a.r === r && a.c === c);
+    });
+    setStart(null);
+    if (hit && !found.includes(hit.word)) {
+      const next = [...found, hit.word];
       setFound(next);
-      if (next.length === words.length) {
-        setTimeout(() => onComplete(words.length, words.length), 350);
-      }
-    }
+    } else if (!hit) shake();
   };
-
+  const all = found.length === ws.placements.length;
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Tap each row where you spot: {words.join(', ')}</Text>
-      <View style={styles.wsGrid}>
-        {grid.map((row, rIdx) => {
-          const isFound = found.includes(words[rIdx]);
-          return (
-            <TouchableOpacity
-              key={rIdx}
-              onPress={() => toggleRowWord(rIdx)}
-              style={[styles.wsRow, isFound && styles.connectDone]}
-            >
-              {row.map((ch, cIdx) => (
-                <View key={cIdx} style={styles.wsCell}>
-                  <Text style={styles.wsLetter}>{ch}</Text>
-                </View>
-              ))}
-            </TouchableOpacity>
-          );
-        })}
+      <Coach icon="search" tint={ACCENT} text="Tap the first and last letter of each hidden word." />
+      <View style={styles.wordList}>
+        {ws.placements.map((p) => (
+          <View key={p.word} style={[styles.wordChip, found.includes(p.word) && styles.wordChipDone]}>
+            <Text style={[styles.wordChipText, found.includes(p.word) && { textDecorationLine: 'line-through', color: '#15803D' }]}>{p.word}</Text>
+          </View>
+        ))}
       </View>
-      <Text style={styles.sub}>Found: {found.join(', ') || 'None yet'}</Text>
+      <Animated.View style={[styles.grid, shakeStyle]}>
+        {ws.grid.map((row, r) => (
+          <View key={r} style={{ flexDirection: 'row' }}>
+            {row.map((ch, c) => {
+              const isFound = foundCells.has(`${r},${c}`);
+              const isStart = start?.r === r && start?.c === c;
+              return (
+                <Tappable key={c} onPress={() => tap(r, c)} disabled={all} label={`Letter ${ch}, row ${r + 1} column ${c + 1}`} style={[{ width: cell, height: cell }, styles.cell, isFound && styles.cellFound, isStart && styles.cellStart]}>
+                  <Text style={[styles.cellText, isFound && { color: '#FFFFFF' }, isStart && { color: '#FFFFFF' }]}>{ch}</Text>
+                </Tappable>
+              );
+            })}
+          </View>
+        ))}
+      </Animated.View>
+      <StepProgress current={found.length} total={ws.placements.length} color={ACCENT} label={`${found.length} of ${ws.placements.length} found`} />
+      {all ? <FeedbackPanel kind="correct" title="You found every word!" actionLabel="Continue" onAction={() => onComplete(ws.placements.length, ws.placements.length)} /> : null}
+    </View>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Reading Detective: read, then answer
+// ---------------------------------------------------------------------------
+
+const ReadingDetectiveGame: React.FC<GameProps> = ({ activity, onComplete }) => {
+  const passage = activity.customization?.learningInput?.readingPassage;
+  const questions = activity.questions || [];
+  if (!passage || questions.length === 0) return <MissingContent what="passage or questions" />;
+  return (
+    <View style={styles.box}>
+      <Coach icon="glasses" tint={ACCENT} text="Read carefully. The clues are in the text." />
+      <QuestionSetRunner activity={activity} questions={questions} onComplete={onComplete} />
     </View>
   );
 };
@@ -327,93 +343,53 @@ export const ReadWriteGameRouter: React.FC<GameProps> = (props) => {
     case 'Word Connect':
       return <WordConnectGame {...props} />;
     case 'Crossword Challenge':
-      return <CrosswordChallengeGame {...props} />;
+      return <CrosswordGame {...props} />;
     case 'Missing Word':
       return <MissingWordGame {...props} />;
-    case 'Reading Detective':
-      return <ReadingDetectiveGame {...props} />;
     case 'Word Search':
-    default:
       return <WordSearchGame {...props} />;
+    default:
+      return <ReadingDetectiveGame {...props} />;
   }
 };
 
 const styles = StyleSheet.create({
   box: { gap: 14 },
-  heading: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: VARCHLEARN_COLORS.darkPurple,
-    textAlign: 'center',
-  },
-  sub: { textAlign: 'center', color: VARCHLEARN_COLORS.textSecondary, fontWeight: '600' },
-  passageCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1.5,
-    borderColor: '#86EFAC',
-    gap: 6,
-  },
-  passageTitle: { fontWeight: '800', color: '#166534', fontSize: 13.5 },
-  passageText: { fontSize: 15, lineHeight: 22, color: VARCHLEARN_COLORS.textPrimary },
-  slotsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' },
-  slotBox: {
-    minWidth: 74,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: VARCHLEARN_COLORS.primary,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-  },
-  slotText: { fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
-  tilesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
-  wordTile: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderWidth: 1.5,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  wordTileUsed: { opacity: 0.35 },
-  wordTileText: { fontWeight: '700', fontSize: 15, color: VARCHLEARN_COLORS.textPrimary },
-  connectCols: { flexDirection: 'row', gap: 10 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  row2: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  cardTitle: { fontSize: 14.5, fontWeight: '800' },
+  passage: { fontSize: 15, lineHeight: 23, color: VARCHLEARN_COLORS.textPrimary },
+  slots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' },
+  slot: { minWidth: 70, height: 48, paddingHorizontal: 10, borderRadius: 14, borderWidth: 2, borderStyle: 'dashed', borderColor: '#BFE8CC', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F4FCF7' },
+  slotFilled: { borderStyle: 'solid', borderColor: ACCENT, backgroundColor: '#FFFFFF' },
+  slotText: { fontSize: 16, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
+  tile: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, backgroundColor: '#FFFFFF', borderWidth: 2, borderColor: VARCHLEARN_COLORS.borderLavender },
+  tileText: { fontSize: 16, fontWeight: '800', color: VARCHLEARN_COLORS.textPrimary },
+  cols: { flexDirection: 'row', gap: 10 },
   col: { flex: 1, gap: 10 },
-  connectBtn: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1.5,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  connectSelected: { borderColor: VARCHLEARN_COLORS.primary, backgroundColor: VARCHLEARN_COLORS.lightLavender },
-  connectDone: { borderColor: '#22C55E', backgroundColor: '#DCFCE7' },
-  connectText: { fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, fontSize: 15 },
-  connectMeaning: { fontSize: 12.5, color: VARCHLEARN_COLORS.textSecondary, fontWeight: '600' },
-  textInput: {
-    backgroundColor: VARCHLEARN_COLORS.lavenderTint,
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 3,
-    borderWidth: 1,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  wsGrid: { gap: 8, alignItems: 'center' },
-  wsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    padding: 6,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  wsCell: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
-  wsLetter: { fontSize: 18, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
+  connect: { minHeight: 56, borderRadius: 16, borderWidth: 2, borderColor: VARCHLEARN_COLORS.borderLavender, backgroundColor: '#FFFFFF', paddingHorizontal: 10, paddingVertical: 10, justifyContent: 'center' },
+  connectDone: { borderColor: '#16A34A', backgroundColor: '#F0FDF4', opacity: 0.8 },
+  connectTerm: { fontSize: 16, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, textAlign: 'center' },
+  connectDef: { fontSize: 13.5, fontWeight: '600', color: VARCHLEARN_COLORS.textPrimary, textAlign: 'center' },
+  clueTag: { fontSize: 11.5, fontWeight: '800', letterSpacing: 0.8, color: ACCENT },
+  clueText: { fontSize: 18, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, marginTop: 4, lineHeight: 25 },
+  boxes: { flexDirection: 'row', gap: 8, justifyContent: 'center', flexWrap: 'wrap' },
+  letterBox: { width: 42, height: 52, borderRadius: 12, borderWidth: 2, borderColor: '#BFE8CC', backgroundColor: '#F4FCF7', alignItems: 'center', justifyContent: 'center' },
+  letterFilled: { borderColor: ACCENT, backgroundColor: '#FFFFFF' },
+  letterOk: { borderColor: '#16A34A', backgroundColor: '#F0FDF4' },
+  letterShown: { borderColor: '#3B82F6', backgroundColor: '#EFF6FF' },
+  letterText: { fontSize: 22, fontWeight: '900', color: VARCHLEARN_COLORS.darkPurple },
+  hiddenInput: { height: 44, borderRadius: 14, borderWidth: 1.5, borderColor: VARCHLEARN_COLORS.borderLavender, backgroundColor: '#FFFFFF', paddingHorizontal: 14, fontSize: 15, fontWeight: '700', color: VARCHLEARN_COLORS.textPrimary, textAlign: 'center' },
+  sentence: { fontSize: 19, lineHeight: 30, fontWeight: '700', color: VARCHLEARN_COLORS.textPrimary },
+  gap: { fontWeight: '900', color: VARCHLEARN_COLORS.primary },
+  wordList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' },
+  wordChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: VARCHLEARN_COLORS.borderLavender },
+  wordChipDone: { backgroundColor: '#F0FDF4', borderColor: '#16A34A' },
+  wordChipText: { fontSize: 13.5, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, letterSpacing: 1 },
+  grid: { alignSelf: 'center', backgroundColor: '#FFFFFF', borderRadius: 18, padding: 6, borderWidth: 1.5, borderColor: VARCHLEARN_COLORS.borderLavender },
+  cell: { alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  cellFound: { backgroundColor: '#16A34A' },
+  cellStart: { backgroundColor: VARCHLEARN_COLORS.primary },
+  cellText: { fontSize: 18, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
 });

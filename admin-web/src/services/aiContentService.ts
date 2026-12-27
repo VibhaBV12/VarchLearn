@@ -4,11 +4,14 @@ import {
   ActivitySpecification,
   DifficultyLevel,
   ModalityKey,
+  QuestionTelemetry,
+  QuestionVisualDiagram,
   TextbookMock,
+  VarkDiagnosticReport,
 } from '../../../shared/types';
 import { SEED_TEXTBOOKS } from '../../../shared/mock-data/seedData';
 import { MODALITY_META } from '../../../shared/constants/theme';
-import { ADMIN_API_CONFIG, adminApiRequest, adminUploadFile, simulateLatency } from './apiClient';
+import { ADMIN_API_CONFIG, ADMIN_TOKEN_KEY, adminApiRequest, adminUploadFile, simulateLatency } from './apiClient';
 
 export interface ConceptMapData {
   topicTitle: string;
@@ -16,6 +19,8 @@ export interface ConceptMapData {
   subject: string;
   mainConcepts: string[];
   supportingConcepts?: string[];
+  prerequisiteKnowledge?: string[];
+  sourceReferences?: string[];
   definitions: { term: string; definition: string; example?: string }[];
   keyTerminology: string[];
   processesAndMechanisms?: { name: string; steps: string[]; significance?: string }[];
@@ -46,7 +51,10 @@ export interface AllModalitiesData {
     title: string;
     diagramType: string;
     description: string;
-    elements: { id: string; label: string; description: string; x: number; y: number; role?: string }[];
+    visualExplanation?: string;
+    imagePrompt?: string;
+    imageUrl?: string;
+    elements: { id: string; label: string; description: string; x: number; y: number; role?: string; imageUrl?: string }[];
     connections?: { from: string; to: string; label?: string }[];
     svgSpecification?: { viewBox: string; themeColor: string; instructions: string };
   };
@@ -54,7 +62,7 @@ export interface AllModalitiesData {
     title: string;
     narrationScript: string;
     speakerInstructions?: string;
-    audioSegments: { index: number; title: string; transcriptSnippet: string; soundCue?: string; keyListenFor: string }[];
+    audioSegments: { index: number; title: string; transcriptSnippet: string; soundCue?: string; keyListenFor: string; learningObjective?: string }[];
     listeningQuestions: { prompt: string; options: string[]; correctIndex: number; hint?: string; explanation: string }[];
   };
   readWrite: {
@@ -74,6 +82,13 @@ export interface AllModalitiesData {
     slotsOrZones?: { id: string; label: string; expectedComponentId: string; feedbackOnMatch: string }[];
     simulationVariables?: { name: string; label: string; min: number; max: number; initial: number; optimalValue: number; unit?: string }[];
     challengeTasks: { taskPrompt: string; targetState: string; successMessage: string }[];
+  };
+  consistencyMetrics?: {
+    consistencyScore: number;
+    centralConcept: string;
+    learningObjectivesAlignment: string[];
+    isConsistent: boolean;
+    reviewWarnings: string[];
   };
 }
 
@@ -96,6 +111,7 @@ export interface GeneratedAssessmentData {
     marks: number;
     prompt: string;
     contextSnippet?: string;
+    visualDiagram?: QuestionVisualDiagram;
     options?: string[];
     correctAnswer: any;
     correctIndex?: number;
@@ -112,7 +128,125 @@ export interface GeneratedAssessmentData {
   }>;
 }
 
+export interface RagSourceReference {
+  chunkId: string;
+  chapterNumber: number | null;
+  chapterTitle: string | null;
+  topicTitle: string | null;
+  startPage: number | null;
+  endPage: number | null;
+  rrfScore: number;
+  vectorRank: number | null;
+  ftsRank: number | null;
+}
+
+export interface RagEvaluationResponse {
+  success: boolean;
+  isSufficient: boolean;
+  sufficiencyStatus: string;
+  insufficientContextMessage?: string;
+  conceptTitle?: string;
+  gradeLevel?: string;
+  subject?: string;
+  conceptExplanation?: string;
+  pedagogicalSequence?: string[];
+  modalities?: {
+    visual?: {
+      modality?: string;
+      title?: string;
+      diagramType?: string;
+      description?: string;
+      visualExplanation?: string;
+      elements?: Array<{ id: string; label: string; description?: string; x?: number; y?: number }>;
+      connections?: Array<{ from: string; to: string; label?: string }>;
+      practiceTask?: string;
+    };
+    auditory?: {
+      modality?: string;
+      title?: string;
+      narrationScript?: string;
+      soundCues?: string[];
+      audioSegments?: Array<{ title: string; snippet: string; listenFor?: string }>;
+      comprehensionCheck?: { question: string; answer: string };
+    };
+    readWrite?: {
+      modality?: string;
+      title?: string;
+      readingPassage?: string;
+      vocabulary?: Array<{ term: string; definition: string }>;
+      fillInTheBlank?: { sentence: string; answer: string };
+      shortAnswerQuestion?: { prompt: string; sampleAnswer: string };
+    };
+    kinesthetic?: {
+      modality?: string;
+      title?: string;
+      activityFormat?: string;
+      materialsNeeded?: string[];
+      stepByStepInstructions?: string[];
+      activeChallenge?: string;
+      expectedOutcome?: string;
+    };
+  };
+  practiceQuestions?: Array<{
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    hint?: string;
+    explanation?: string;
+  }>;
+  weakerModalityReinforcement?: {
+    targetedModality: string;
+    rationale: string;
+    scaffoldedStep: string;
+  };
+  sourceReferences: RagSourceReference[];
+  visualMetadataCount?: number;
+  createdActivityId?: string;
+  approvalStatus?: string;
+  retrievalDiagnostics?: {
+    retrievalTimeMs: number;
+    totalChars: number;
+    deduplicatedCount: number;
+    candidateCounts: {
+      vectorCount: number;
+      ftsCount: number;
+    };
+  };
+  source: string;
+  totalDurationMs?: number;
+  message?: string;
+}
+
 export const aiContentService = {
+  /**
+   * Fetch existing indexed textbooks & chapters from PostgreSQL.
+   */
+  async listTextbooks(): Promise<TextbookMock[]> {
+    if (ADMIN_API_CONFIG.useMockApi) {
+      return SEED_TEXTBOOKS;
+    }
+    const res = await adminApiRequest<{ textbooks: any[] }>('/textbooks');
+    return (res.textbooks || []).map((tb) => ({
+      id: tb.id,
+      fileName: tb.originalName || tb.fileName,
+      className: tb.className,
+      subject: tb.subject,
+      pageCount: tb.pageCount || 0,
+      chapters: (tb.chapters || []).map((ch: any) => ({
+        id: ch.id,
+        number: ch.number,
+        title: ch.title,
+        topics: (ch.topics || []).map((t: any) => ({
+          id: t.id,
+          title: t.title,
+          subtopics: t.subtopics || [],
+          extractedConcepts: t.extractedConcepts || [],
+          extractedDiagrams: t.extractedDiagrams || [],
+        })),
+      })),
+    }));
+  },
+
   async simulatePdfExtraction(params: {
     file?: File | null;
     fileName: string;
@@ -171,7 +305,13 @@ export const aiContentService = {
     topic: string;
     excerpt?: string;
     forceRefresh?: boolean;
-  }): Promise<{ conceptMap: ConceptMapData; isCached: boolean; source: string }> {
+  }): Promise<{
+    conceptMap: ConceptMapData;
+    isCached: boolean;
+    source: string;
+    excerptSource?: 'textbook_grounded' | 'custom_excerpt' | 'fallback_no_textbook';
+    sourceMaterialWarning?: string;
+  }> {
     if (!ADMIN_API_CONFIG.useMockApi) {
       return adminApiRequest('/ai/concept/extract', {
         method: 'POST',
@@ -200,6 +340,7 @@ export const aiContentService = {
       },
       isCached: false,
       source: 'offline_mock',
+      excerptSource: 'fallback_no_textbook',
     };
   },
 
@@ -594,6 +735,231 @@ export const aiContentService = {
     };
   },
 
+  /**
+   * Phase 9A: Controlled In-Application RAG Evaluation Invocation
+   * Directly invokes the real RAG pipeline via authenticated admin session.
+   */
+  async generateRagEvaluationContent(params: {
+    className: string;
+    subject: string;
+    topic: string;
+    chapter?: string;
+    textbookId?: string;
+    studentQuestion?: string;
+    topK?: number;
+    forceRefresh?: boolean;
+    saveAsActivity?: boolean;
+  }): Promise<RagEvaluationResponse> {
+    if (!ADMIN_API_CONFIG.useMockApi) {
+      const startedAt = performance.now();
+      const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+      const res = await fetch(`${ADMIN_API_CONFIG.baseUrl}/ai/rag/generate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          ...params,
+          isEvaluationSession: true,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      // HTTP 422 returns structured quality-gate diagnostics when retrieval context is insufficient
+      if (!res.ok && res.status !== 422) {
+        throw new Error(data?.error || data?.message || `RAG evaluation failed (${res.status})`);
+      }
+      return {
+        ...data,
+        sourceReferences: data?.sourceReferences || [],
+        totalDurationMs: data?.totalDurationMs ?? Math.round(performance.now() - startedAt),
+      } as RagEvaluationResponse;
+    }
+
+    await simulateLatency(800);
+    return {
+      success: true,
+      isSufficient: true,
+      sufficiencyStatus: 'SUFFICIENT',
+      conceptTitle: params.topic,
+      gradeLevel: params.className,
+      subject: params.subject,
+      source: 'mock_offline',
+      totalDurationMs: 800,
+      retrievalDiagnostics: {
+        retrievalTimeMs: 45,
+        totalChars: 1200,
+        deduplicatedCount: 1,
+        candidateCounts: { vectorCount: 1, ftsCount: 1 },
+      },
+      sourceReferences: [
+        {
+          chunkId: 'mock-chunk-1',
+          chapterNumber: 1,
+          chapterTitle: params.chapter || 'Chapter 1',
+          topicTitle: params.topic,
+          startPage: 4,
+          endPage: 4,
+          rrfScore: 0.016,
+          vectorRank: 1,
+          ftsRank: 1,
+        },
+      ],
+      modalities: {
+        visual: { title: `${params.topic} Visual Diagram`, description: 'Offline mock visual' },
+        auditory: { title: `${params.topic} Audio Narrative`, narrationScript: 'Offline mock audio' },
+        readWrite: { title: `${params.topic} Concept Summary`, readingPassage: 'Offline mock summary' },
+        kinesthetic: { title: `${params.topic} Hands-on Exploration`, activeChallenge: 'Offline mock challenge' },
+      },
+      message: 'Offline mock evaluation.',
+    };
+  },
+
+  /**
+   * Unified Learning Space & Quiz Generator (4-step guided flow)
+   */
+  async generateLearningSpace(params: {
+    textbookId?: string;
+    className: string;
+    subject: string;
+    chapter?: string;
+    topic: string;
+    questionCount?: number;
+    difficulty?: DifficultyLevel;
+    studentQuestion?: string;
+  }): Promise<{
+    success: boolean;
+    totalDurationMs: number;
+    usedRag: boolean;
+    learningSpace: {
+      conceptTitle: string;
+      className: string;
+      subject: string;
+      chapter: string;
+      topic: string;
+      textbookId: string | null;
+      conceptExplanation: string;
+      modalities: any;
+      sourceReferences: RagSourceReference[];
+      retrievalDiagnostics: any;
+      source: string;
+    };
+    assessmentDraft: GeneratedAssessmentData;
+  }> {
+    return adminApiRequest('/ai/learning-space/generate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  /**
+   * Fetch quiz metadata & questions for Shareable Link or Desktop Kiosk Mode (no answer keys exposed)
+   */
+  async fetchShareableQuiz(assessmentId: string): Promise<{
+    success: boolean;
+    quiz: {
+      id: string;
+      name: string;
+      description: string;
+      status: string;
+      subject: string;
+      chapter: string;
+      topic: string;
+      classes: Array<{ id: string; name: string; section: string; gradeLevel: number; subjects: string[] }>;
+      activities: Array<{
+        activityId: string;
+        order: number;
+        scoringMethod: string;
+        activity: {
+          id: string;
+          name: string;
+          modality: ModalityKey;
+          subject: string;
+          chapter: string;
+          topic: string;
+          customization: any;
+          questions: Array<{ id: string; type: string; prompt: string; options: string[]; hint?: string; visualDiagram?: QuestionVisualDiagram }>;
+        };
+      }>;
+    };
+  }> {
+    const res = await fetch(`${ADMIN_API_CONFIG.baseUrl}/assessments/share/${encodeURIComponent(assessmentId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Failed to load quiz (${res.status})`);
+    }
+    return data;
+  },
+
+  /**
+   * Submit a quiz from Desktop Kiosk Mode or Shareable Link.
+   * Classifies student by Class, Section, and Subject and returns actionable VARK diagnostics.
+   */
+  async submitQuizSession(
+    assessmentId: string,
+    payload: {
+      studentId?: string;
+      guestStudent?: { name: string; classId: string };
+      activityResults: Record<string, { activityId: string; questionAnswers: Record<string, number>; timeTakenSeconds?: number }>;
+      questionTelemetry: Record<string, QuestionTelemetry>;
+      totalTimeSeconds: number;
+    }
+  ): Promise<{
+    success: boolean;
+    student: {
+      id: string;
+      name: string;
+      classId: string;
+      className: string;
+      section: string;
+      gradeLevel: number;
+      subject: string;
+    };
+    result: {
+      id: string;
+      assessmentId: string;
+      assessmentName: string;
+      scores: Record<ModalityKey, number>;
+      totalTimeSeconds: number;
+      completedAt: string;
+    };
+    diagnostics: VarkDiagnosticReport;
+  }> {
+    const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+    const res = await fetch(`${ADMIN_API_CONFIG.baseUrl}/assessments/${encodeURIComponent(assessmentId)}/submit-session`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Failed to submit quiz (${res.status})`);
+    }
+    return data;
+  },
+
+  /**
+   * Fetch multi-level Overview & Insights across School, Standard/Grade, Class/Section, Subject, and Student.
+   */
+  async fetchInsights(filters: {
+    gradeLevel?: number;
+    classId?: string;
+    subject?: string;
+    studentId?: string;
+  } = {}): Promise<any> {
+    const params = new URLSearchParams();
+    if (filters.gradeLevel) params.set('gradeLevel', String(filters.gradeLevel));
+    if (filters.classId) params.set('classId', filters.classId);
+    if (filters.subject && filters.subject !== 'All') params.set('subject', filters.subject);
+    if (filters.studentId) params.set('studentId', filters.studentId);
+    const qs = params.toString();
+    return adminApiRequest(`/analytics/insights${qs ? `?${qs}` : ''}`);
+  },
+
   async saveCustomActivity(params: {
     specification: ActivitySpecification;
     chapter?: string;
@@ -647,5 +1013,65 @@ export const aiContentService = {
       },
       message: `Activity "${spec.title}" saved.`,
     };
+  },
+
+  /**
+   * Generates a safe, topic-specific, grade-appropriate SVG or structured diagram for ANY question.
+   * When activityId + questionId are passed, the backend persists it permanently onto questionVisuals.
+   */
+  async generateVisualDiagram(params: {
+    activityId?: string;
+    questionId?: string;
+    orderIndex?: number;
+    className: string;
+    subject?: string;
+    topic?: string;
+    contextSnippet?: string | null;
+    prompt: string;
+    options?: string[];
+    correctAnswer?: string;
+    forceAi?: boolean;
+  }): Promise<{
+    success: boolean;
+    diagram: any;
+    source: 'derived' | 'ai_svg' | 'ai_structured';
+    persisted: boolean;
+  }> {
+    return adminApiRequest('/ai/visual-diagram', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  /**
+   * Generates ONE tailored, topic-specific, grade-appropriate interactive kinesthetic activity spec.
+   * When activityId + questionId are passed, the backend persists it permanently onto questionKinesthetics.
+   */
+  async generateKinestheticActivity(params: {
+    activityId?: string;
+    questionId?: string;
+    orderIndex?: number;
+    className: string;
+    subject?: string;
+    topic?: string;
+    contextSnippet?: string | null;
+    prompt: string;
+    options?: string[];
+    correctAnswer?: string;
+    forceRefresh?: boolean;
+    lockedKind?: string;
+    lockedLabType?: string;
+    previousActivity?: { title: string; summary?: string };
+    portionIndex?: number;
+  }): Promise<{
+    success: boolean;
+    activity: any;
+    source: string;
+    persisted: boolean;
+  }> {
+    return adminApiRequest('/ai/kinesthetic-activity', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
   },
 };

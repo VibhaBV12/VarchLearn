@@ -5,6 +5,7 @@ import { signToken } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import {
   adminLoginSchema,
+  teacherLoginSchema,
   changePasswordSchema,
   changePinSchema,
   resetPasswordSchema,
@@ -13,6 +14,7 @@ import {
   verifyPinSchema,
 } from '../validators/schemas';
 import { mapDbStudent } from '../utils/mappers';
+import { RbacService } from '../services/auth/rbacService';
 
 const STUDENT_INCLUDE = {
   classGroup: true,
@@ -133,6 +135,61 @@ export const authController = {
     }
   },
 
+  async loginTeacher(req: Request, res: Response, next: NextFunction) {
+    try {
+      const body = teacherLoginSchema.parse(req.body);
+      const cleanEmail = body.email.trim().toLowerCase();
+
+      // Look up teacher in database or in-memory test registry
+      let teacher: any = await (prisma as any).teacher?.findUnique({
+        where: { email: cleanEmail },
+      }).catch(() => null);
+
+      if (!teacher) {
+        teacher = RbacService.getInstance().findTestTeacherByEmail(cleanEmail);
+      }
+
+      if (!teacher) {
+        throw new AppError('No teacher account found with that email address.', 401);
+      }
+
+      if (teacher.status === 'Inactive') {
+        throw new AppError('This teacher account is currently inactive. Contact school administration.', 403);
+      }
+
+      if (body.staffNumber && teacher.staffNumber !== body.staffNumber.trim()) {
+        throw new AppError('Staff number does not match teacher records.', 401);
+      }
+
+      // If a password hash is stored, verify with bcrypt
+      if (teacher.passwordHash) {
+        const valid = await bcrypt.compare(body.password, teacher.passwordHash);
+        if (!valid) throw new AppError('Incorrect teacher password.', 401);
+      }
+
+      const token = signToken({
+        userId: teacher.id,
+        role: 'teacher',
+        usernameOrEmail: teacher.email,
+        staffNumber: teacher.staffNumber,
+      });
+
+      res.json({
+        success: true,
+        token,
+        teacher: {
+          id: teacher.id,
+          name: teacher.name,
+          email: teacher.email,
+          staffNumber: teacher.staffNumber,
+          status: teacher.status,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async verifyRecoveryPin(req: Request, res: Response, next: NextFunction) {
     try {
       const body = verifyPinSchema.parse(req.body);
@@ -231,6 +288,33 @@ export const authController = {
             email: admin.email,
             roleTitle: admin.roleTitle,
             institution: admin.institution,
+          },
+        });
+      }
+
+      if (req.user!.role === 'teacher') {
+        let teacher: any = await (prisma as any).teacher?.findUnique({
+          where: { id: req.user!.userId },
+          include: { assignments: true },
+        }).catch(() => null);
+
+        if (!teacher) {
+          teacher = RbacService.getInstance().getTestTeacher(req.user!.userId);
+        }
+
+        if (!teacher) throw new AppError('Teacher not found.', 404);
+        const assignments = await RbacService.getInstance().getTeacherAssignmentsAsync(teacher.id);
+
+        return res.json({
+          success: true,
+          role: 'teacher',
+          teacher: {
+            id: teacher.id,
+            name: teacher.name,
+            email: teacher.email,
+            staffNumber: teacher.staffNumber,
+            status: teacher.status,
+            assignments,
           },
         });
       }

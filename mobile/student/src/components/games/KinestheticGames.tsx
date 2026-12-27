@@ -1,411 +1,255 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { Animated, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { ActivityItem } from '../../../../../shared/types';
-import { VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import { MODALITY_META, VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import { hashSeed, pickEmoji, seededRng, shuffled, shuffledDifferent } from '../../../../../shared/utils/visualEngine';
 import { PrimaryButton } from '../PrimaryButton';
+import { Card, Coach, Entrance, FeedbackPanel, MissingContent, StepProgress, Tappable, useShake } from '../ui/GameKit';
+import { OrderingBoard } from './OrderingBoard';
+import { readExperiment, readModelParts, readSorting } from './gameData';
+import { getVisualData } from '../visual/visualData';
 
 interface GameProps {
   activity: ActivityItem;
   onComplete: (correct: number, total: number) => void;
 }
 
-// 1. Model Builder (Interactive System & Component Assembly)
+const ACCENT = MODALITY_META.kinesthetic.color;
+const BUCKET_COLORS = ['#0EA5E9', '#F59E0B', '#10B981', '#EC4899', '#8B5CF6'];
+
+// ---------------------------------------------------------------------------
+// Model Builder: attach each part to the job it does
+// ---------------------------------------------------------------------------
+
 const ModelBuilderGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const dynamicParts = activity.customization?.learningInput?.interactiveModelParts;
-  const hasDynamicParts = Array.isArray(dynamicParts) && dynamicParts.length >= 2;
-  const hasExpSlots = Array.isArray(exp?.workbenchSlots) && exp.workbenchSlots.length >= 2;
+  const parts = readModelParts(activity);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [placed, setPlaced] = useState<string[]>([]);
+  const [misses, setMisses] = useState(0);
+  const [wrongSlot, setWrongSlot] = useState<string | null>(null);
+  const { style: shakeStyle, shake } = useShake();
+  const tray = useMemo(() => (parts ? shuffledDifferent(parts.map((p) => p.name), seededRng(hashSeed(activity.id))) : []), [parts, activity.id]);
+  if (!parts) return <MissingContent what="model parts" />;
 
-  const slots = hasExpSlots
-    ? exp.workbenchSlots.map((s: any) => ({
-        id: s.expectedComponentId || s.id,
-        label: s.label,
-      }))
-    : hasDynamicParts
-    ? dynamicParts.map((p, idx) => ({ id: `part_${idx}`, label: p }))
-    : [
-        { id: 'flower', label: 'Top: Flower (Attracts pollinators)' },
-        { id: 'leaves', label: 'Middle: Leaves (Make food via sunlight)' },
-        { id: 'stem', label: 'Support: Stem (Carries water and sap)' },
-        { id: 'roots', label: 'Base: Roots (Absorbs water underground)' },
-      ];
-
-  const trayParts = hasExpSlots && Array.isArray(exp?.modelComponents) && exp.modelComponents.length >= 2
-    ? exp.modelComponents.map((c: any) => ({ id: c.id, name: c.name }))
-    : hasDynamicParts
-    ? dynamicParts.map((p, idx) => ({ id: `part_${idx}`, name: p }))
-    : [
-        { id: 'roots', name: 'ROOTS' },
-        { id: 'stem', name: 'STEM' },
-        { id: 'leaves', name: 'LEAVES' },
-        { id: 'flower', name: 'FLOWER' },
-      ];
-
-  const [placed, setPlaced] = useState<Record<string, boolean>>({});
-  const [selectedPart, setSelectedPart] = useState<string | null>(null);
-
-  const handlePlace = (slotId: string) => {
-    if (selectedPart === slotId) {
-      const next = { ...placed, [slotId]: true };
-      setPlaced(next);
-      setSelectedPart(null);
-      if (Object.keys(next).length === slots.length) {
-        setTimeout(() => onComplete(slots.length, slots.length), 350);
-      }
+  const tapSlot = (name: string) => {
+    if (placed.includes(name) || !selected) return;
+    if (selected === name) {
+      setPlaced([...placed, name]);
+      setWrongSlot(null);
+    } else {
+      setMisses((m) => m + 1);
+      setWrongSlot(name);
+      shake();
     }
+    setSelected(null);
   };
-
+  const all = placed.length === parts.length;
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Assemble the {activity.topic || 'System'} Model!</Text>
-      <Text style={styles.sub}>1. Tap a component in the tray • 2. Tap its matching slot on the workbench</Text>
-
-      <View style={styles.workbench}>
-        {slots.map((s: any) => (
-          <TouchableOpacity
-            key={s.id}
-            onPress={() => handlePlace(s.id)}
-            style={[styles.slotZone, placed[s.id] && styles.slotFilled]}
-          >
-            <Text style={styles.slotText}>
-              {placed[s.id] ? `✅ ${s.label}` : `⬜ Place here: ${s.label}`}
-            </Text>
-          </TouchableOpacity>
+      <Coach icon="construct" tint={ACCENT} text="Tap a part, then tap the job it does." />
+      <StepProgress current={placed.length} total={parts.length} color={ACCENT} label={`${placed.length} of ${parts.length} built`} />
+      <Animated.View style={[styles.bench, shakeStyle]}>
+        {parts.map((p) => {
+          const done = placed.includes(p.name);
+          return (
+            <Tappable key={p.name} onPress={() => tapSlot(p.name)} disabled={done} label={`Job: ${p.description}`} style={[styles.slot, !!selected && !done && styles.slotReady, done && styles.slotDone, wrongSlot === p.name && styles.slotWrong]}>
+              {done ? <Text style={styles.slotEmoji}>{pickEmoji(p.name)}</Text> : <Ionicons name="ellipse-outline" size={26} color="#7CC7D6" />}
+              <View style={{ flex: 1 }}>
+                {done ? <Text style={styles.slotName}>{p.name}</Text> : null}
+                <Text style={styles.slotDesc}>{p.description}</Text>
+              </View>
+              {done ? <Ionicons name="checkmark-circle" size={22} color="#16A34A" /> : null}
+            </Tappable>
+          );
+        })}
+      </Animated.View>
+      <View style={styles.tray}>
+        {tray.map((name) => (
+          <Tappable key={name} disabled={placed.includes(name)} onPress={() => { setSelected(name); setWrongSlot(null); }} style={[styles.chip, selected === name && { borderColor: ACCENT, backgroundColor: ACCENT + '1A' }, placed.includes(name) && { opacity: 0.25 }]}>
+            <Text style={styles.chipEmoji}>{pickEmoji(name)}</Text>
+            <Text style={styles.chipText}>{name}</Text>
+          </Tappable>
         ))}
       </View>
-
-      <View style={styles.trayRow}>
-        {trayParts.map((item: any) => (
-          <TouchableOpacity
-            key={item.id}
-            disabled={!!placed[item.id]}
-            onPress={() => setSelectedPart(item.id)}
-            style={[
-              styles.trayChip,
-              selectedPart === item.id && styles.trayActive,
-              placed[item.id] && styles.trayDone,
-            ]}
-          >
-            <Text style={styles.trayText}>{item.name}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+      {wrongSlot ? <FeedbackPanel kind="wrong" title="Not that one" text="Read the job again and pick another part." /> : null}
+      {all ? <FeedbackPanel kind="correct" title="Model complete!" text={misses === 0 ? 'Every part fit the first time.' : `Built with ${misses} swap${misses > 1 ? 's' : ''}.`} actionLabel="Continue" onAction={() => onComplete(Math.max(0, parts.length - misses), parts.length)} /> : null}
     </View>
   );
 };
 
-// 2. Virtual Experiment (Variable Simulation)
-const VirtualExperimentGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const simVars = exp?.simulationVariables?.length
-    ? exp.simulationVariables
-    : [
-        { name: 'water', label: 'Water Level', min: 1, max: 3, optimalValue: 2, unit: '/3' },
-        { name: 'sun', label: 'Sunlight Level', min: 1, max: 3, optimalValue: 2, unit: '/3' },
-      ];
+// ---------------------------------------------------------------------------
+// Object Sorting / Drag-and-Drop: sort each item into the right group
+// ---------------------------------------------------------------------------
 
-  const [varValues, setVarValues] = useState<Record<string, number>>(() => {
-    const init: Record<string, number> = {};
-    for (const v of simVars) {
-      init[v.name] = v.initial ?? v.min ?? 1;
-    }
-    return init;
-  });
-  const [tested, setTested] = useState(false);
-
-  const isBalanced = simVars.every(
-    (v: any) => varValues[v.name] === (v.optimalValue ?? Math.round((v.min + v.max) / 2))
-  );
-
+const SortingGame: React.FC<GameProps> = ({ activity, onComplete }) => {
+  const data = readSorting(activity);
+  const items = useMemo(() => (data ? shuffled(data.items, seededRng(hashSeed(activity.id))) : []), [data, activity.id]);
+  const [i, setI] = useState(0);
+  const [score, setScore] = useState(0);
+  const [pick, setPick] = useState<string | null>(null);
+  const { style: shakeStyle, shake } = useShake();
+  if (!data) return <MissingContent what="items to sort" />;
+  const item = items[i];
+  const solved = pick === item.bucket;
+  const choose = (b: string) => {
+    if (solved) return;
+    setPick(b);
+    if (b === item.bucket) {
+      if (!pick) setScore((s) => s + 1);
+    } else shake();
+  };
+  const next = () => {
+    if (i + 1 >= items.length) return onComplete(score, items.length);
+    setI(i + 1);
+    setPick(null);
+  };
   return (
     <View style={styles.box}>
-      <Text style={styles.heading}>Virtual Experiment: {activity.topic || 'System'} Simulation</Text>
-      <View style={styles.labCard}>
-        <Text style={styles.plantEmoji}>
-          {!tested ? '⚙️' : isBalanced ? '🌟' : '⚠️'}
-        </Text>
-        <Text style={styles.sub}>
-          {!tested
-            ? 'Adjust the system parameters to reach optimal equilibrium, then run!'
-            : isBalanced
-            ? `Success! All parameters harmonized. ${exp?.completionFeedback || 'Optimal equilibrium achieved!'}`
-            : 'Parameters out of balance! Adjust variables toward their optimal levels and retry.'}
-        </Text>
+      <StepProgress current={i + (solved ? 1 : 0)} total={items.length} color={ACCENT} label={`Item ${i + 1} of ${items.length}`} />
+      <Coach icon="funnel" tint={ACCENT} text="Which group does this belong to?" />
+      <Animated.View style={shakeStyle}>
+        <Entrance key={i}>
+          <Card style={styles.itemCard}>
+            <Text style={styles.itemText}>{item.text}</Text>
+          </Card>
+        </Entrance>
+      </Animated.View>
+      <View style={styles.buckets}>
+        {data.buckets.map((b, k) => {
+          const wrong = pick === b && b !== item.bucket;
+          const right = solved && b === item.bucket;
+          const color = BUCKET_COLORS[k % BUCKET_COLORS.length];
+          return (
+            <Tappable key={b} onPress={() => choose(b)} disabled={solved} style={[styles.bucket, { borderColor: color, backgroundColor: color + '18' }, wrong && { borderColor: '#DC2626', backgroundColor: '#FEF2F2' }, right && { borderColor: '#16A34A', backgroundColor: '#F0FDF4' }]}>
+              <Text style={[styles.bucketText, { color: right ? '#15803D' : VARCHLEARN_COLORS.darkPurple }]}>{b}</Text>
+            </Tappable>
+          );
+        })}
       </View>
+      {pick && !solved ? <FeedbackPanel kind="wrong" title="Try another group" /> : null}
+      {solved ? <FeedbackPanel kind="correct" title="Right group!" actionLabel={i + 1 >= items.length ? 'Finish' : 'Next item'} onAction={next} /> : null}
+    </View>
+  );
+};
 
-      {simVars.map((v: any) => {
-        const curVal = varValues[v.name] ?? v.min;
-        const range = [];
-        for (let i = v.min || 1; i <= (v.max || 3); i++) range.push(i);
+// ---------------------------------------------------------------------------
+// Virtual Experiment / Mechanism Challenge: tune the controls, run the test
+// ---------------------------------------------------------------------------
+
+const ControlPanelGame: React.FC<GameProps> = ({ activity, onComplete }) => {
+  const exp = readExperiment(activity);
+  const [values, setValues] = useState<Record<string, number>>(() => Object.fromEntries((exp?.vars ?? []).map((v) => [v.name, v.initial])));
+  const [runs, setRuns] = useState(0);
+  const [ran, setRan] = useState(false);
+  const { style: shakeStyle, shake } = useShake();
+  if (!exp) return <MissingContent what="experiment controls" />;
+  const balanced = exp.vars.every((v) => values[v.name] === v.optimal);
+  const run = () => {
+    setRan(true);
+    setRuns((r) => r + 1);
+    if (!balanced) shake();
+  };
+  const set = (name: string, v: number) => {
+    setValues({ ...values, [name]: v });
+    setRan(false);
+  };
+  return (
+    <View style={styles.box}>
+      <Coach icon="flask" tint={ACCENT} text={exp.goal || 'Adjust the controls, then run the test.'} />
+      <Animated.View style={shakeStyle}>
+        <Card style={styles.lab}>
+          <Text style={styles.labEmoji}>{!ran ? '🧪' : balanced ? '🌟' : '⚠️'}</Text>
+          <Text style={styles.labText}>{!ran ? 'Ready to test' : balanced ? 'Perfectly balanced!' : 'Not balanced yet'}</Text>
+        </Card>
+      </Animated.View>
+      {exp.vars.map((v) => {
+        const cur = values[v.name];
+        const status = !ran ? null : cur === v.optimal ? 'ok' : cur < v.optimal ? 'low' : 'high';
         return (
-          <View key={v.name} style={styles.controlRow}>
-            <Text style={styles.ctrlLabel}>
-              {v.label}: {curVal}{v.unit ? ` ${v.unit}` : ''}
-            </Text>
-            <View style={styles.ctrlBtns}>
-              {range.map((val) => (
-                <TouchableOpacity
-                  key={val}
-                  onPress={() => setVarValues({ ...varValues, [v.name]: val })}
-                  style={[styles.numBtn, curVal === val && styles.trayActive]}
-                >
-                  <Text style={styles.trayText}>{val}</Text>
-                </TouchableOpacity>
-              ))}
+          <Card key={v.name} style={{ gap: 8 }}>
+            <View style={styles.varHead}>
+              <Text style={styles.varLabel}>{v.label}</Text>
+              <Text style={styles.varValue}>{cur}{v.unit ? ` ${v.unit}` : ''}</Text>
             </View>
-          </View>
+            <View style={styles.stepper}>
+              <Tappable disabled={cur <= v.min} onPress={() => set(v.name, cur - 1)} style={[styles.stepBtn, cur <= v.min && { opacity: 0.3 }]} label={`Decrease ${v.label}`}>
+                <Ionicons name="remove" size={22} color={VARCHLEARN_COLORS.primary} />
+              </Tappable>
+              <View style={styles.dots}>
+                {Array.from({ length: v.max - v.min + 1 }, (_, k) => v.min + k).map((n) => (
+                  <View key={n} style={[styles.dot, n <= cur && { backgroundColor: ACCENT }]} />
+                ))}
+              </View>
+              <Tappable disabled={cur >= v.max} onPress={() => set(v.name, cur + 1)} style={[styles.stepBtn, cur >= v.max && { opacity: 0.3 }]} label={`Increase ${v.label}`}>
+                <Ionicons name="add" size={22} color={VARCHLEARN_COLORS.primary} />
+              </Tappable>
+            </View>
+            {status ? (
+              <Text style={[styles.varNote, { color: status === 'ok' ? '#15803D' : '#B45309' }]}>
+                {status === 'ok' ? '✓ Just right.' : status === 'low' ? '↑ Too low.' : '↓ Too high.'} {v.explanation}
+              </Text>
+            ) : null}
+          </Card>
         );
       })}
-
-      <PrimaryButton
-        title="Run Simulation"
-        onPress={() => {
-          setTested(true);
-          if (isBalanced) {
-            setTimeout(() => onComplete(1, 1), 600);
-          }
-        }}
-      />
+      {ran && balanced ? (
+        <FeedbackPanel kind="correct" title="Experiment complete!" text={runs === 1 ? 'You got it on the first run.' : `You found the right settings in ${runs} runs.`} actionLabel="Continue" onAction={() => onComplete(1, 1)} />
+      ) : (
+        <PrimaryButton title="Run the test" onPress={run} />
+      )}
     </View>
   );
 };
 
-// 3. Drag-and-Drop Challenge & 4. Object Sorting
-const SortingChallengeGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const hasExpSorting = Array.isArray(exp?.sortingItems) && exp.sortingItems.length >= 2;
-  const isHabitat = activity.gameType === 'Drag-and-Drop Challenge';
+// ---------------------------------------------------------------------------
+// Build in Order
+// ---------------------------------------------------------------------------
 
-  const items = hasExpSorting
-    ? exp.sortingItems.map((item: any) => ({ name: item.text, bin: item.bucketId }))
-    : isHabitat
-    ? [
-        { name: '🐟 Fish', bin: 'Ocean' },
-        { name: '🌵 Cactus', bin: 'Desert' },
-        { name: '🐒 Monkey', bin: 'Forest' },
-      ]
-    : [
-        { name: '🪵 Wooden Spoon', bin: 'Floats' },
-        { name: '🔑 Iron Key', bin: 'Sinks' },
-        { name: '🪨 Stone', bin: 'Sinks' },
-      ];
-
-  const bins = hasExpSorting && Array.isArray(exp?.sortingBuckets) && exp.sortingBuckets.length >= 2
-    ? exp.sortingBuckets.map((b: any) => b.id)
-    : isHabitat
-    ? ['Ocean', 'Desert', 'Forest']
-    : ['Floats', 'Sinks'];
-
-  const bucketNameMap = hasExpSorting && Array.isArray(exp?.sortingBuckets)
-    ? exp.sortingBuckets.reduce((acc: any, b: any) => ({ ...acc, [b.id]: b.name }), {})
-    : {};
-
-  const [idx, setIdx] = useState(0);
-  const [score, setScore] = useState(0);
-  const current = items[idx];
-
-  const handleBin = (bin: string) => {
-    const nextScore = bin === current.bin ? score + 1 : score;
-    if (idx + 1 < items.length) {
-      setScore(nextScore);
-      setIdx(idx + 1);
-    } else {
-      onComplete(nextScore, items.length);
-    }
-  };
-
-  return (
-    <View style={styles.box}>
-      <Text style={styles.heading}>Place each object into the right category:</Text>
-      <View style={styles.labCard}>
-        <Text style={{ fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{current.name}</Text>
-        <Text style={styles.sub}>
-          Item {idx + 1} of {items.length}
-        </Text>
-      </View>
-      <View style={styles.trayRow}>
-        {bins.map((b: string) => (
-          <TouchableOpacity key={b} style={styles.binBtn} onPress={() => handleBin(b)}>
-            <Text style={styles.binText}>{bucketNameMap[b] || b}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-    </View>
-  );
-};
-
-// 5. Mechanism Challenge (Pipe & Valve alignment)
-const MechanismChallengeGame: React.FC<GameProps> = ({ onComplete }) => {
-  const [valves, setValves] = useState([false, true, false]);
-  const toggle = (i: number) => {
-    const next = valves.map((v, idx) => (idx === i ? !v : v));
-    setValves(next);
-    if (next.every(Boolean)) {
-      setTimeout(() => onComplete(1, 1), 400);
-    }
-  };
-
-  return (
-    <View style={styles.box}>
-      <Text style={styles.heading}>Open all 3 valves so the conduit activates!</Text>
-      <View style={styles.trayRow}>
-        {valves.map((open, i) => (
-          <TouchableOpacity
-            key={i}
-            onPress={() => toggle(i)}
-            style={[styles.binBtn, open && styles.slotFilled]}
-          >
-            <Text style={styles.binText}>{open ? `Valve ${i + 1}: OPEN` : `Valve ${i + 1}: CLOSED`}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-    </View>
-  );
-};
-
-// 6. Build in Order (Process Sequencing)
 const BuildInOrderGame: React.FC<GameProps> = ({ activity, onComplete }) => {
-  const exp = activity.customization?.learningExperience as any;
-  const hasSteps = Array.isArray(exp?.processSteps) && exp.processSteps.length >= 2;
-  const sortedSteps = hasSteps
-    ? [...exp.processSteps].sort((a: any, b: any) => (a.stepNumber || 0) - (b.stepNumber || 0))
-    : [];
-  const correct = hasSteps
-    ? sortedSteps.map((s: any) => s.label)
-    : ['Evaporation', 'Condensation', 'Precipitation', 'Collection'];
-
-  const [choices] = useState(() =>
-    hasSteps
-      ? [...correct].sort(() => Math.random() - 0.5)
-      : ['Precipitation', 'Evaporation', 'Collection', 'Condensation']
-  );
-  const [built, setBuilt] = useState<string[]>([]);
-
-  const handleTap = (step: string) => {
-    if (built.includes(step)) return;
-    const next = [...built, step];
-    setBuilt(next);
-    if (next.length === correct.length) {
-      const score = next.filter((v, i) => v === correct[i]).length;
-      setTimeout(() => onComplete(score, correct.length), 350);
-    }
-  };
-
-  return (
-    <View style={styles.box}>
-      <Text style={styles.heading}>Arrange the sequence stages in functional order (1 → {correct.length})!</Text>
-      <View style={styles.labCard}>
-        <Text style={styles.sub}>{built.join(' → ') || 'Tap stages below in order'}</Text>
-      </View>
-      <View style={styles.trayRow}>
-        {choices.map((c) => (
-          <TouchableOpacity
-            key={c}
-            disabled={built.includes(c)}
-            onPress={() => handleTap(c)}
-            style={[styles.trayChip, built.includes(c) && styles.trayDone]}
-          >
-            <Text style={styles.trayText}>{c}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-    </View>
-  );
+  const data = useMemo(() => getVisualData(activity), [activity]);
+  if (data.items.length < 3) return <MissingContent what="steps" />;
+  return <OrderingBoard items={data.items} seed={activity.id} accent={ACCENT} coach="Put the steps in the order they happen." onComplete={onComplete} />;
 };
 
+/** Routes by the content the activity carries first, then by its game type. */
 export const KinestheticGameRouter: React.FC<GameProps> = (props) => {
-  switch (props.activity.gameType) {
-    case 'Model Builder':
-      return <ModelBuilderGame {...props} />;
-    case 'Virtual Experiment':
-      return <VirtualExperimentGame {...props} />;
-    case 'Drag-and-Drop Challenge':
-    case 'Object Sorting':
-      return <SortingChallengeGame {...props} />;
-    case 'Mechanism Challenge':
-      return <MechanismChallengeGame {...props} />;
-    case 'Build in Order':
-    default:
-      return <BuildInOrderGame {...props} />;
-  }
+  const a = props.activity;
+  const li: any = a.customization?.learningInput || {};
+  if (a.gameType === 'Build in Order') return <BuildInOrderGame {...props} />;
+  if (a.gameType === 'Virtual Experiment' || a.gameType === 'Mechanism Challenge') return <ControlPanelGame {...props} />;
+  if (a.gameType === 'Object Sorting' || (a.gameType === 'Drag-and-Drop Challenge' && li.sorting)) return <SortingGame {...props} />;
+  return <ModelBuilderGame {...props} />;
 };
 
 const styles = StyleSheet.create({
   box: { gap: 14 },
-  heading: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: VARCHLEARN_COLORS.darkPurple,
-    textAlign: 'center',
-  },
-  sub: { fontSize: 13, color: VARCHLEARN_COLORS.textSecondary, textAlign: 'center', fontWeight: '600' },
-  workbench: { gap: 8 },
-  slotZone: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: '#06B6D4',
-  },
-  slotFilled: {
-    borderStyle: 'solid',
-    borderColor: '#22C55E',
-    backgroundColor: '#DCFCE7',
-  },
-  slotText: { fontWeight: '700', color: VARCHLEARN_COLORS.textPrimary },
-  trayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
-  trayChip: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderWidth: 1.5,
-    borderColor: '#67E8F9',
-  },
-  trayActive: { backgroundColor: '#CFFAFE', borderColor: VARCHLEARN_COLORS.primary },
-  trayDone: { opacity: 0.35 },
-  trayText: { fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
-  labCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 18,
-    alignItems: 'center',
-    gap: 8,
-    borderWidth: 1.5,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  plantEmoji: { fontSize: 48 },
-  controlRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-  },
-  ctrlLabel: { fontWeight: '700', color: VARCHLEARN_COLORS.textPrimary },
-  ctrlBtns: { flexDirection: 'row', gap: 8 },
-  numBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    backgroundColor: VARCHLEARN_COLORS.lavenderTint,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: VARCHLEARN_COLORS.borderLavender,
-  },
-  binBtn: {
-    flex: 1,
-    minWidth: 100,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    paddingVertical: 16,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: '#06B6D4',
-  },
-  binText: { fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, textAlign: 'center' },
+  bench: { gap: 10 },
+  slot: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 18, borderWidth: 2, borderStyle: 'dashed', borderColor: '#A7E3F0', backgroundColor: '#F2FBFD', padding: 12, minHeight: 64 },
+  slotReady: { borderColor: ACCENT },
+  slotDone: { borderStyle: 'solid', borderColor: '#16A34A', backgroundColor: '#F0FDF4' },
+  slotWrong: { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
+  slotEmoji: { fontSize: 28 },
+  slotName: { fontSize: 15.5, fontWeight: '900', color: VARCHLEARN_COLORS.darkPurple },
+  slotDesc: { fontSize: 14.5, fontWeight: '600', color: VARCHLEARN_COLORS.textPrimary, lineHeight: 20 },
+  tray: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 2, borderColor: VARCHLEARN_COLORS.borderLavender },
+  chipEmoji: { fontSize: 20 },
+  chipText: { fontSize: 15.5, fontWeight: '800', color: VARCHLEARN_COLORS.textPrimary },
+  itemCard: { alignItems: 'center', paddingVertical: 30 },
+  itemText: { fontSize: 26, fontWeight: '900', color: VARCHLEARN_COLORS.darkPurple, textAlign: 'center' },
+  buckets: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  bucket: { flexGrow: 1, flexBasis: '30%', minHeight: 64, borderRadius: 20, borderWidth: 2.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+  bucketText: { fontSize: 17, fontWeight: '900' },
+  lab: { alignItems: 'center', paddingVertical: 18 },
+  labEmoji: { fontSize: 44 },
+  labText: { fontSize: 16, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple, marginTop: 4 },
+  varHead: { flexDirection: 'row', justifyContent: 'space-between' },
+  varLabel: { fontSize: 16, fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
+  varValue: { fontSize: 16, fontWeight: '900', color: ACCENT },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stepBtn: { width: 46, height: 46, borderRadius: 16, backgroundColor: VARCHLEARN_COLORS.lightLavender, alignItems: 'center', justifyContent: 'center' },
+  dots: { flex: 1, flexDirection: 'row', justifyContent: 'center', gap: 8 },
+  dot: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#E5E7EB' },
+  varNote: { fontSize: 13.5, fontWeight: '700', lineHeight: 19 },
 });

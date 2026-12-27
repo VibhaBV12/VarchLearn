@@ -7,38 +7,43 @@ import {
   Library,
   Sparkles,
   CalendarCheck,
-  UserCheck,
   BarChart3,
-  TrendingUp,
   Settings,
   Menu,
   X,
   Star,
+  PlusCircle,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
 
-const NAV_ITEMS = [
+const PRIMARY_NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/classes-students', label: 'Class & Student Management', icon: Users },
-  { to: '/assessments', label: 'Assessments', icon: ClipboardCheck },
+  { to: '/create-space', label: 'Create Learning Space', icon: PlusCircle },
+  { to: '/quizzes', label: 'Quizzes & Spaces', icon: ClipboardCheck },
+  { to: '/insights', label: 'Overview & Insights', icon: BarChart3 },
+];
+
+const ADVANCED_NAV_ITEMS = [
+  { to: '/classes-students', label: 'Classes & Students', icon: Users },
   { to: '/activity-bank', label: 'Activity Bank', icon: Library },
-  { to: '/ai-generation', label: 'Textbook & AI Content Generation', icon: Sparkles },
+  { to: '/ai-generation', label: 'AI Content Studio', icon: Sparkles },
   { to: '/activity-assignment', label: 'Activity Assignment', icon: CalendarCheck },
-  { to: '/student-analysis', label: 'Student Analysis', icon: UserCheck },
-  { to: '/class-analysis', label: 'Class Analysis', icon: BarChart3 },
-  { to: '/progress-analysis', label: 'Progress Analysis', icon: TrendingUp },
+  { to: '/assessments', label: 'Classic Assessments', icon: ClipboardCheck },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
 const MOBILE_BOTTOM_TABS = [
   { to: '/', label: 'Home', icon: LayoutDashboard },
-  { to: '/classes-students', label: 'Classes', icon: Users },
-  { to: '/assessments', label: 'Tests', icon: ClipboardCheck },
-  { to: '/ai-generation', label: 'AI Gen', icon: Sparkles },
+  { to: '/create-space', label: 'Create', icon: PlusCircle },
+  { to: '/quizzes', label: 'Quizzes', icon: ClipboardCheck },
+  { to: '/insights', label: 'Insights', icon: BarChart3 },
 ];
 
 export const AdminLayout: React.FC = () => {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [showManage, setShowManage] = useState(false);
   const { settings, logoutAdmin, adminUser } = useAdmin();
 
   const sidebarContent = (
@@ -50,7 +55,7 @@ export const AdminLayout: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl font-extrabold tracking-tight">VarchLearn</h1>
-            <p className="text-[11px] text-purple-200 font-medium">Admin Portal</p>
+            <p className="text-[11px] text-purple-200 font-medium">Teacher & Admin Hub</p>
           </div>
         </div>
         <button
@@ -63,7 +68,10 @@ export const AdminLayout: React.FC = () => {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        {NAV_ITEMS.map((item) => {
+        <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-purple-300">
+          Main Flow
+        </div>
+        {PRIMARY_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink
@@ -84,6 +92,41 @@ export const AdminLayout: React.FC = () => {
             </NavLink>
           );
         })}
+
+        <div className="pt-4 mt-3 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => setShowManage((prev) => !prev)}
+            className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-purple-200 hover:text-white rounded-lg"
+          >
+            <span>Manage & Tools</span>
+            {showManage ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          </button>
+          {showManage ? (
+            <div className="space-y-1 mt-1">
+              {ADVANCED_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMobileOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 px-3.5 min-h-[40px] py-2 rounded-xl text-xs font-semibold transition-all ${
+                        isActive
+                          ? 'bg-white text-[#39245F] shadow-sm'
+                          : 'text-purple-100 hover:bg-white/10'
+                      }`
+                    }
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
       </nav>
 
       <div className="p-4 border-t border-white/10 text-xs text-purple-200">
@@ -131,9 +174,6 @@ export const AdminLayout: React.FC = () => {
             </span>
           </div>
 
-          <div className="text-xs text-[#64587A] font-medium hidden md:block truncate max-w-xs">
-            {settings.generalSettings.supportMessage}
-          </div>
         </header>
 
         <main className="flex-1 p-3 sm:p-4 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto min-w-0">

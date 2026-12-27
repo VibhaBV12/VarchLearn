@@ -92,6 +92,13 @@ All endpoints are hosted at `/api/v1/ai` and require Admin JWT authentication:
 
 ---
 
+## Visual Engine & Game Content
+
+- `shared/utils/visualEngine.ts` is the pure engine used by the student app and the admin portal: collision-free diagram layout, seeded maze / pattern / word-search generators, and an emoji lexicon. It tolerates missing or overlapping AI coordinates.
+- `shared/utils/illustrations.ts` holds professional vector illustrations (plant, water cycle). When a diagram's parts match an illustration, hotspots sit on the artwork in both apps; otherwise parts are auto-laid-out.
+- Games are **purely data-driven**: they read the content their activity carries (`customization.learningInput`) and never invent lesson content. The contract for each game type lives in `backend/src/services/ai/gameContracts.ts` (validated on AI output) and `mobile/student/src/components/games/gameData.ts` (read by the games). An activity missing its content shows a "missing content" card.
+- Re-running `npm run prisma:seed` refreshes the built-in activities' content and questions.
+
 ## Token & Cost Optimization Strategy
 
 1. **Single-Pass Text Extraction**: PDFs are parsed once and stored in PostgreSQL (`Textbook.extractedRawText`).
@@ -99,7 +106,7 @@ All endpoints are hosted at `/api/v1/ai` and require Admin JWT authentication:
 3. **SHA-256 In-Memory Cache**: Prompts and models are hashed. Repeated generation requests with identical topics and parameters return instantly without calling the Groq API.
 4. **Reusable Concept Map**: The extracted Concept Map is used across all 4 modalities rather than repeating extraction calls.
 5. **Batch Generation**: The `/ai/activities/generate-batch` endpoint generates all 4 modalities in parallel with optimized prompt lengths.
-6. **Deterministic Grounded Fallback**: If `AI_PROVIDER=fallback` or no Groq API key is configured, the engine deterministically synthesizes rich, grounded educational content directly from the textbook text without failing or blocking the user.
+6. **Quality gates, no templates**: every generated question passes a quality gate (valid answer key, no placeholder or duplicate options, on-topic). A bad answer is regenerated once; if it still fails, the admin sees a clear error. The platform never substitutes template content.
 
 ---
 
@@ -192,4 +199,4 @@ Run the backend unit and Groq AI engine tests:
 cd VarchLearn/backend
 npm test
 ```
-All 16 automated test suites verify Groq prompt construction, schema validation, concept extraction, 4-modality synthesis, batch generation, difficulty adaptation, quality repair, caching, and allocation scoring.
+The suite (no network or Groq key needed; Groq is stubbed) covers the Groq provider (retries, truncation, rate limits, caching), the question-quality gate, per-game content contracts, the seed data, the full generation pipeline, and the visual engine (layout, mazes, patterns, word search, illustrations).

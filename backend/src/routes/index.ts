@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticate, requireRole, requireSelfOrAdmin } from '../middleware/auth';
+import { authenticate, optionalAuthenticate, requireRole, requireSelfOrAdmin } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimiter';
 import { pdfUpload } from '../middleware/upload';
 import { authController } from '../controllers/authController';
@@ -11,12 +11,14 @@ import { assessmentController } from '../controllers/assessmentController';
 import { assignmentController } from '../controllers/assignmentController';
 import { analyticsController } from '../controllers/analyticsController';
 import { aiController } from '../controllers/aiController';
+import { MetricsService } from '../services/telemetry/metrics.service';
 
 const router = Router();
 
 // /auth
 router.post('/auth/student/register', authRateLimiter, authController.registerStudent);
 router.post('/auth/student/login', authRateLimiter, authController.loginStudent);
+router.post('/auth/teacher/login', authRateLimiter, authController.loginTeacher);
 router.post('/auth/admin/login', authRateLimiter, authController.loginAdmin);
 router.post('/auth/student/verify-pin', authRateLimiter, authController.verifyRecoveryPin);
 router.post('/auth/student/reset-password', authRateLimiter, authController.resetPassword);
@@ -47,10 +49,11 @@ router.get('/chapters', authenticate, requireRole('admin'), textbookController.l
 
 // /activities
 router.get('/activities', authenticate, activityController.listActivities);
+router.get('/activities/:id', authenticate, activityController.getActivityById);
 router.post('/activities', authenticate, requireRole('admin'), activityController.createManualActivity);
 router.post('/activities/generate', authenticate, requireRole('admin'), activityController.generateAiActivity);
 router.patch('/activities/:id', authenticate, requireRole('admin'), activityController.updateActivity);
-router.patch('/activities/:id/approval', authenticate, requireRole('admin'), activityController.updateApprovalStatus);
+router.patch('/activities/:id/approval', authenticate, requireRole('admin', 'teacher'), activityController.updateApprovalStatus);
 
 // /ai - Central Production-Quality AI Generation Engine
 router.post('/ai/concept/extract', authenticate, requireRole('admin'), aiController.extractConcepts);
@@ -61,10 +64,17 @@ router.post('/ai/activities/generate-custom', authenticate, requireRole('admin')
 router.post('/ai/activities/save', authenticate, requireRole('admin'), aiController.saveCustomActivity);
 router.post('/ai/assessments/generate', authenticate, requireRole('admin'), aiController.generateAssessment);
 router.post('/ai/assessments/save', authenticate, requireRole('admin'), aiController.saveGeneratedAssessment);
+router.post('/ai/rag/generate', authenticate, aiController.generateRagVarkContent);
+router.post('/ai/learning-space/generate', authenticate, requireRole('admin', 'teacher'), aiController.generateLearningSpace);
+router.post('/ai/visual-diagram', authenticate, requireRole('admin', 'teacher'), aiController.generateVisualDiagram);
+router.post('/ai/kinesthetic-activity', authenticate, requireRole('admin', 'teacher'), aiController.generateKinestheticActivity);
+router.post('/ai/evaluate-answer', authenticate, aiController.evaluateStudentAnswer);
 router.get('/ai/stats', authenticate, requireRole('admin'), aiController.getAiStats);
 
 // /assessments
 router.get('/assessments', authenticate, assessmentController.listAssessments);
+router.get('/assessments/share/:id', assessmentController.getShareableQuiz);
+router.post('/assessments/:id/submit-session', optionalAuthenticate, assessmentController.submitQuizSession);
 router.get('/assessments/initial/status', authenticate, requireRole('student'), assessmentController.getInitialAssessmentStatus);
 router.post('/assessments', authenticate, requireRole('admin'), assessmentController.createAssessment);
 router.patch('/assessments/:id/publish', authenticate, requireRole('admin'), assessmentController.publishAssessment);
@@ -82,7 +92,28 @@ router.post('/assignments/nodes/:nodeId/complete', authenticate, assignmentContr
 router.get('/progress/:studentId?', authenticate, analyticsController.getStudentProgress);
 router.get('/rewards/:studentId?', authenticate, analyticsController.getStudentRewards);
 router.get('/analytics/dashboard', authenticate, requireRole('admin'), analyticsController.getDashboardStats);
+router.get('/analytics/insights', authenticate, requireRole('admin', 'teacher'), analyticsController.getInsights);
 router.get('/settings', authenticate, analyticsController.getSettings);
 router.put('/settings', authenticate, requireRole('admin'), analyticsController.updateSettings);
+
+// /metrics — Prometheus Scrape Exporter (Phase 7F + Phase 8B Hardening)
+router.get('/metrics', (req, res) => {
+  const secret = process.env.METRICS_AUTH_SECRET;
+  if (secret) {
+    const authHeader = req.headers.authorization;
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.query.secret;
+    if (token !== secret) {
+      return res.status(401).send('# Unauthorized: Invalid metrics scrape authorization token\n');
+    }
+  }
+
+  try {
+    const text = MetricsService.getInstance().toPrometheusText();
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    res.send(text);
+  } catch (err: any) {
+    res.status(500).send(`# Scrape error: ${err?.message || 'unknown error'}\n`);
+  }
+});
 
 export default router;

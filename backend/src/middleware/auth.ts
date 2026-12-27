@@ -26,7 +26,21 @@ export function authenticate(req: Request, _res: Response, next: NextFunction) {
   }
 }
 
-export function requireRole(...roles: Array<'student' | 'admin'>) {
+export function optionalAuthenticate(req: Request, _res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return next();
+  }
+  const token = header.slice('Bearer '.length).trim();
+  try {
+    req.user = jwt.verify(token, ENV.jwtSecret) as AuthPayload;
+  } catch {
+    // Ignore invalid/expired token for optional auth endpoints (e.g. shareable quiz link)
+  }
+  next();
+}
+
+export function requireRole(...roles: Array<'student' | 'admin' | 'teacher'>) {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (!req.user) {
       return next(new AppError('Authentication required.', 401));

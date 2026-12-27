@@ -1,21 +1,49 @@
 import dotenv from 'dotenv';
 import path from 'path';
+import fs from 'fs';
 
-dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+// Look for .env in current directory, backend root, or project root
+const candidatePaths = [
+  path.resolve(process.cwd(), '.env'),
+  path.resolve(process.cwd(), 'backend/.env'),
+  path.resolve(process.cwd(), 'VarchLearn/backend/.env'),
+  path.resolve(__dirname, '../../.env'),
+];
+
+for (const p of candidatePaths) {
+  if (fs.existsSync(p)) {
+    dotenv.config({ path: p });
+    break;
+  }
+}
+
+let _groqApiKey: string | undefined = undefined;
+let _aiProvider: string | undefined = undefined;
 
 export const ENV = {
-  port: Number(process.env.PORT || 4000),
-  nodeEnv: process.env.NODE_ENV || 'development',
-  databaseUrl: process.env.DATABASE_URL || '',
-  jwtSecret: process.env.JWT_SECRET || 'varchlearn-dev-jwt-secret-change-in-production',
-  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174,http://localhost:8081')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean),
-  aiProvider: (process.env.AI_PROVIDER || 'groq').toLowerCase(),
-  groqApiKey: process.env.GROQ_API_KEY || '',
-  groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-  uploadDir: process.env.UPLOAD_DIR || './uploads',
-  maxPdfSizeMb: Number(process.env.MAX_PDF_SIZE_MB || 20),
+  get port() { return Number(process.env.PORT || 4000); },
+  get nodeEnv() { return process.env.NODE_ENV || 'development'; },
+  get databaseUrl() { return process.env.DATABASE_URL || ''; },
+  get jwtSecret() { return process.env.JWT_SECRET || 'varchlearn-dev-jwt-secret-change-in-production'; },
+  get jwtExpiresIn() { return process.env.JWT_EXPIRES_IN || '7d'; },
+  get corsOrigins() {
+    return (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174,http://localhost:8081')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  },
+  get aiProvider() { return _aiProvider !== undefined ? _aiProvider : (process.env.AI_PROVIDER || 'groq').toLowerCase(); },
+  set aiProvider(v: string) { _aiProvider = v.toLowerCase(); },
+  get groqApiKey() { return _groqApiKey !== undefined ? _groqApiKey : (process.env.GROQ_API_KEY || ''); },
+  set groqApiKey(v: string) { _groqApiKey = v; },
+  get groqModel() { return process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'; },
+  get uploadDir() { return process.env.UPLOAD_DIR || './uploads'; },
+  get maxPdfSizeMb() { return Number(process.env.MAX_PDF_SIZE_MB || 20); },
+  get ollamaBaseUrl() { return (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, ''); },
+  get ollamaEmbedModel() { return process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text'; },
+  get ragEnabled() { return (process.env.RAG_ENABLED || 'false').toLowerCase() === 'true'; },
+  get ragTopK() {
+    const parsed = Number(process.env.RAG_TOP_K || 5);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 5;
+  },
 };

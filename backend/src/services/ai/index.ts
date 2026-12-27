@@ -14,3 +14,8 @@ export * from './activityPlanner.service';
 export * from './activitySchemaValidator.service';
 export * from './modalityActivityGenerator.service';
 export * from './activityPersistence.service';
+export * from './imageAssetService';
+export * from './svgSanitizer';
+export * from './visualDiagramGenerator.service';
+export * from './kinestheticActivityGenerator.service';
+export * from './answerEvaluation.service';

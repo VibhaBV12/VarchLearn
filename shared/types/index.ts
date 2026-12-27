@@ -97,6 +97,8 @@ export interface VisualDiagramNode {
   y: number; // 0..100 %
   color?: string;
   icon?: string;
+  imageUrl?: string;
+  category?: string;
 }
 
 export interface VisualDiagramConnection {
@@ -107,9 +109,12 @@ export interface VisualDiagramConnection {
 }
 
 export interface VisualLearningData {
-  visualType: 'annotated_diagram' | 'process_flow' | 'concept_map' | 'comparison_chart';
+  visualType: 'annotated_diagram' | 'process_flow' | 'concept_map' | 'comparison_chart' | 'cycle_diagram' | 'cause_and_effect' | 'classification_tree';
   title: string;
   description: string;
+  visualExplanation?: string;
+  imagePrompt?: string;
+  imageUrl?: string;
   nodes: VisualDiagramNode[];
   connections: VisualDiagramConnection[];
   instructions: string;
@@ -291,6 +296,9 @@ export interface ActivitySpecification {
   teacherPrompt?: string;
   estimatedDurationMinutes: number;
   starReward: number;
+  requiredMaterials?: string[];
+  expectedOutcome?: string;
+  assessmentCriteria?: string;
   sourceReferences?: string[];
   alternativeResolved?: {
     originalRequest: string;
@@ -366,6 +374,7 @@ export interface ActivityCustomization {
   backgroundStyle: string;
   objects: string[];
   visualsDescription: string;
+  illustrationUrl?: string;
   mission: string;
   instructions: string;
   vocabulary: string[];
@@ -381,7 +390,12 @@ export interface ActivityCustomization {
     | Record<string, any>;
   learningInput?: {
     diagramTitle?: string;
-    diagramParts?: { id: string; label: string; description: string; x: number; y: number }[];
+    diagramParts?: { id: string; label: string; description: string; x?: number; y?: number; emoji?: string }[];
+    connections?: { from: string; to: string; label?: string }[];
+    /** Picture cards for Visual games (memory match, picture sequence, maze collectibles). */
+    visualItems?: { id?: string; label: string; emoji?: string; caption?: string }[];
+    /** true when visualItems are in a real-world order (life cycle, process, timeline). */
+    isSequence?: boolean;
     audioTranscript?: string;
     readingPassage?: string;
     interactiveModelParts?: string[];
@@ -470,16 +484,34 @@ export interface StudentAssessmentProgress {
   completedAt?: string;
 }
 
+export interface ExtractedTable {
+  title?: string;
+  headers: string[];
+  rows: string[][];
+}
+
 export interface TextbookChapter {
   id: string;
   number: number;
   title: string;
+  startPage?: number;
+  endPage?: number;
+  uncertainBoundary?: boolean;
+  reviewWarning?: string;
   topics: {
     id: string;
     title: string;
+    startPage?: number;
+    endPage?: number;
     subtopics: string[];
     extractedConcepts: string[];
     extractedDiagrams: string[];
+    definitions?: string[];
+    examples?: string[];
+    activities?: string[];
+    questions?: string[];
+    tables?: ExtractedTable[];
+    summary?: string;
   }[];
 }
 
@@ -490,6 +522,20 @@ export interface TextbookMock {
   subject: string;
   pageCount: number;
   chapters: TextbookChapter[];
+  isScanned?: boolean;
+  ocrReadinessWarning?: string;
+  detectedMetadata?: {
+    detectedGrade?: string;
+    detectedSubject?: string;
+  };
+  qualityMetrics?: {
+    totalChars: number;
+    pageCount: number;
+    avgCharsPerPage: number;
+    emptyOrLowTextPages: number;
+    isScanned: boolean;
+    ocrReadinessWarning?: string;
+  };
 }
 
 export interface AllocationProposal {
@@ -545,5 +591,176 @@ export interface AdminSettings {
     appName: string;
     supportMessage: string;
     academicYear: string;
+  };
+}
+
+// =========================================================================
+// VARK Diagnostic & Guided Learning Space Types
+// =========================================================================
+
+export interface QuestionTelemetry {
+  questionId: string;
+  timeSpentSec: number;
+  audioPlayed?: boolean;
+  audioListenPercent?: number;
+  replayCount?: number;
+}
+
+export interface ModalityDiagnosticItem {
+  modality: ModalityKey;
+  scorePercent: number;
+  correctCount: number;
+  wrongCount: number;
+  totalCount: number;
+  avgTimeSec: number;
+  rushedCount: number;
+  audioPlayedRatio?: number;
+  status: 'strong' | 'moderate' | 'weak';
+  flags: string[];
+  coachingRecommendation: string;
+}
+
+export interface VarkDiagnosticReport {
+  overallSummary: string;
+  strongestModality: ModalityKey | null;
+  weakestModalities: ModalityKey[];
+  totalQuestions: number;
+  totalCorrect: number;
+  totalWrong: number;
+  subject?: string;
+  modalities: Record<ModalityKey, ModalityDiagnosticItem>;
+  attentionAlerts: string[];
+  actionPlan: string[];
+}
+
+// =========================================================================
+// Structured Visual Question Diagrams (2x2 Flow Options, Fractions, Shapes)
+// =========================================================================
+
+export interface VisualOptionDiagram {
+  label: string; // e.g. "A", "B", "C", "D"
+  steps: string[]; // e.g. ["CO2 (Carbon Dioxide)", "Plant", "O2 (Oxygen)"]
+  iconHint?: string; // e.g. "plant", "sun", "water", "cloud", "fraction", "circle", "rectangle", "matter"
+  fraction?: { numerator: number; denominator: number };
+}
+
+export interface QuestionVisualDiagram {
+  kind:
+    | 'flow_options'
+    | 'labeled_diagram'
+    | 'fraction_compare'
+    | 'fraction_bar'
+    | 'geometry_shape'
+    | 'process_flow'
+    | 'comparison_cards'
+    | 'dot_groups'
+    | 'array_grid'
+    | 'place_value'
+    | 'custom_svg';
+  caption?: string;
+  altText?: string;
+  /** Safe, sanitized inline SVG markup (generated for ANY topic, subject, or class). */
+  svgMarkup?: string;
+  optionDiagrams?: VisualOptionDiagram[];
+  nodes?: Array<{ id: string; label: string; role?: string; color?: string }>;
+  connections?: Array<{ from: string; to: string; label?: string }>;
+  fractions?: Array<{ label: string; numerator: number; denominator: number; highlight?: boolean }>;
+  fractionBar?: {
+    totalParts: number;
+    shadedParts: number;
+    shape?: 'rectangle' | 'circle';
+    label?: string;
+    hideLabel?: boolean;
+  };
+  dotGroups?: {
+    groups: number;
+    perGroup: number;
+    itemLabel?: string;
+    hideCount?: boolean;
+  };
+  arrayGrid?: {
+    rows: number;
+    cols: number;
+    label?: string;
+  };
+  placeValue?: {
+    thousands?: number;
+    hundreds?: number;
+    tens?: number;
+    ones?: number;
+    equation?: string;
+    hidePlace?: 'thousands' | 'hundreds' | 'tens' | 'ones';
+  };
+  shape?: {
+    type: 'circle' | 'rectangle' | 'square' | 'triangle';
+    labels?: Record<string, string>;
+  };
+}
+
+// =========================================================================
+// Topic-Specific Interactive Kinesthetic Activity Contract
+// =========================================================================
+
+export type KinestheticSimulationVisualKind =
+  | 'particles_solid'
+  | 'particles_liquid'
+  | 'particles_gas'
+  | 'thermometer'
+  | 'bar'
+  | 'plant_growth'
+  | 'circuit';
+
+export type KinestheticMathLabType =
+  | 'fraction_tiles'
+  | 'array_builder'
+  | 'virtual_money'
+  | 'area_perimeter'
+  | 'number_line'
+  | 'balance_scale'
+  | 'plant_label';
+
+export interface KinestheticActivitySpec {
+  kind:
+    | 'sorting_bins'
+    | 'sequence_steps'
+    | 'match_pairs'
+    | 'drag_fill'
+    | 'simulation_slider'
+    | 'math_lab';
+  title: string;
+  instruction: string;
+  sortingBins?: {
+    bins: Array<{ id: string; label: string }>;
+    items: Array<{ id: string; label: string; binId: string }>;
+  };
+  sequenceSteps?: {
+    steps: string[];
+  };
+  matchPairs?: {
+    pairs: Array<{ left: string; right: string }>;
+  };
+  dragFill?: {
+    sentenceBefore: string;
+    sentenceAfter: string;
+    answer: string;
+    pool: string[];
+  };
+  simulationSlider?: {
+    variableLabel: string;
+    unit: string;
+    min: number;
+    max: number;
+    initial: number;
+    states: Array<{
+      maxVal: number;
+      label: string;
+      visualKind: KinestheticSimulationVisualKind;
+      description: string;
+    }>;
+  };
+  mathLab?: {
+    labType: KinestheticMathLabType;
+    targetValue?: number;
+    targetFraction?: '1' | '3/4' | '1/2';
   };
 }

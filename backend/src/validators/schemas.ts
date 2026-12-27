@@ -18,6 +18,12 @@ export const adminLoginSchema = z.object({
   password: z.string().min(1),
 });
 
+export const teacherLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+  staffNumber: z.string().optional(),
+});
+
 export const verifyPinSchema = z.object({
   username: z.string().min(1),
   recoveryPin: z.string().regex(/^\d{4}$/),
