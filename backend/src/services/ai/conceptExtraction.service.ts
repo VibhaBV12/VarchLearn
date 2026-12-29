@@ -40,7 +40,7 @@ export class ConceptExtractionService {
         const v = QualityValidationService.validateWithSchema(conceptMapSchema, raw, 'ConceptMap');
         return v.isValid && v.data ? { ok: true, value: v.data } : { ok: false, error: v.errors.join('; ') };
       },
-      { temperature: 0.2, maxOutputTokens: 5000, useCache: !input.forceRefresh }
+      { temperature: 0.2, maxOutputTokens: 2800, useCache: !input.forceRefresh }
     );
 
     return { conceptMap: value, isCached, source: `groq (${model})` };

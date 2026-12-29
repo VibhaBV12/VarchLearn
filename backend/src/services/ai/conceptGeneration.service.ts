@@ -35,7 +35,7 @@ export class ConceptGenerationService {
         const v = QualityValidationService.validateWithSchema(conceptExplanationSchema, raw, 'ConceptExplanation');
         return v.isValid && v.data ? { ok: true, value: v.data } : { ok: false, error: v.errors.join('; ') };
       },
-      { temperature: 0.3, maxOutputTokens: 5000, useCache: !input.forceRefresh }
+      { temperature: 0.3, maxOutputTokens: 3200, useCache: !input.forceRefresh }
     );
 
     return { explanation: value, isCached, source: `groq (${model})` };

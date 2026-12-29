@@ -470,9 +470,14 @@ export class QualityValidationService {
   }
 
   /**
-   * Validates generated assessment questions and structure
+   * Validates generated assessment questions and structure.
+   * When targetDifficulty is supplied, enforces that exact difficulty on every returned question.
+   * When minQuestions is supplied (e.g. for targeted top-up calls), accepts smaller batches cleanly.
    */
-  public static validateAndRepairAssessment(raw: any): {
+  public static validateAndRepairAssessment(
+    raw: any,
+    options?: { minQuestions?: number; targetDifficulty?: 'Easy' | 'Medium' | 'Hard' }
+  ): {
     isValid: boolean;
     assessment: any;
     errors: string[];
@@ -523,7 +528,11 @@ export class QualityValidationService {
         if (!clean) return null;
         const marks = typeof q.marks === 'number' && q.marks >= 1 ? Math.min(Math.round(q.marks), 3) : 1;
         const modality = ['visual', 'auditory', 'read_write', 'kinesthetic'].includes(q.modality) ? q.modality : null;
-        const difficulty = ['Easy', 'Medium', 'Hard'].includes(q.difficulty) ? q.difficulty : raw.difficulty || 'Medium';
+        const difficulty = options?.targetDifficulty
+          ? options.targetDifficulty
+          : ['Easy', 'Medium', 'Hard'].includes(q.difficulty)
+            ? q.difficulty
+            : raw.difficulty || 'Medium';
 
         let resolvedVisual: QuestionVisualDiagram | undefined = isRenderableVisualDiagram(q.visualDiagram)
           ? q.visualDiagram
@@ -578,8 +587,9 @@ export class QualityValidationService {
       }
     });
 
-    if (cleanedAll.length < 4) {
-      errors.push(`Only ${cleanedAll.length} playable question(s) passed quality checks; at least 4 are required.`);
+    const minRequired = options?.minQuestions ?? 4;
+    if (cleanedAll.length < minRequired) {
+      errors.push(`Only ${cleanedAll.length} playable question(s) passed quality checks; at least ${minRequired} are required.`);
       return { isValid: false, assessment: null, errors, repaired: true };
     }
     if (cleanedAll.length !== raw.questions.length) repaired = true;
@@ -595,7 +605,12 @@ export class QualityValidationService {
     };
     raw.estimatedMinutes = Math.min(120, Math.max(5, Math.round(cleanedAll.length * 1.5)));
 
-    const validated = generatedAssessmentSchema.safeParse(raw);
+    // Use relaxed min check for top-up batches (< 4 questions); keep strict schema otherwise
+    const schemaToUse =
+      minRequired < 4
+        ? generatedAssessmentSchema.extend({ questions: generatedAssessmentSchema.shape.questions.min(minRequired) })
+        : generatedAssessmentSchema;
+    const validated = schemaToUse.safeParse(raw);
     if (!validated.success) {
       errors.push(...validated.error.issues.map((i) => `[${i.path.join('.')}]: ${i.message}`));
       return { isValid: false, assessment: null, errors, repaired };

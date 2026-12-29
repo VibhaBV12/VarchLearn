@@ -15,6 +15,7 @@ import {
 import {
   AuditoryLearningData,
   AuditoryAudioSegment,
+  GeneratedAudioMeta,
 } from '../../../shared/types';
 
 export interface AudioSegmentOption {
@@ -35,6 +36,19 @@ export interface AudioPlayerWebProps {
   narrationScript?: string;
   speakerInstructions?: string;
   segments?: AudioSegmentOption[];
+  /** Optional server-generated neural TTS audio (.wav / .mp3) */
+  audioMeta?: GeneratedAudioMeta;
+  /** Base origin for resolving relative /api/v1/audio-assets/... URLs */
+  audioBaseUrl?: string;
+  /** Hides transcript during live student listening assessments */
+  hideTranscript?: boolean;
+  /** Live behavioral telemetry callback for Auditory & Audio->Visual scoring */
+  onAudioTelemetry?: (tel: {
+    audioPlayed: boolean;
+    audioListenPercent: number;
+    replayCount: number;
+    audioPausedCount: number;
+  }) => void;
   className?: string;
 }
 
@@ -44,6 +58,10 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
   narrationScript: propScript,
   speakerInstructions: propInstructions,
   segments: propSegments,
+  audioMeta,
+  audioBaseUrl = '',
+  hideTranscript = false,
+  onAudioTelemetry,
   className = '',
 }) => {
   const audioTitle = data?.audioTitle || propTitle || 'Spoken Conceptual Masterclass';
@@ -79,9 +97,29 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1.0);
-  const [showTranscript, setShowTranscript] = useState<boolean>(true);
+  const [showTranscript, setShowTranscript] = useState<boolean>(!hideTranscript);
   const [speechSupported, setSpeechSupported] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const [replayCount, setReplayCount] = useState<number>(0);
+  const [pausedCount, setPausedCount] = useState<number>(0);
+  const maxPctRef = useRef<number>(0);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const resolvedAudioUrl = audioMeta?.audioUrl
+    ? /^https?:/i.test(audioMeta.audioUrl)
+      ? audioMeta.audioUrl
+      : `${audioBaseUrl}${audioMeta.audioUrl}`
+    : null;
+  const hasRealAudio = Boolean(resolvedAudioUrl);
+
+  const emitTel = (played: boolean, pct: number, replays: number, pauses: number) => {
+    maxPctRef.current = Math.max(maxPctRef.current, Math.round(pct));
+    onAudioTelemetry?.({
+      audioPlayed: played,
+      audioListenPercent: Math.min(100, maxPctRef.current),
+      replayCount: replays,
+      audioPausedCount: pauses,
+    });
+  };
 
   const currentSegment = segments[currentSegmentIdx] || segments[0];
   const activeText = currentSegment.transcriptSnippet || fullTranscript;
@@ -105,6 +143,12 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
   }, []);
 
   const stopPlayback = () => {
+    if (audioElRef.current) {
+      try {
+        audioElRef.current.pause();
+        audioElRef.current.currentTime = 0;
+      } catch {}
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -121,13 +165,47 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
     setProgressPercent(0);
   };
 
+  const playRealAudio = (restart = false) => {
+    const el = audioElRef.current;
+    if (!el) return;
+    if (restart) {
+      el.currentTime = 0;
+      setProgressPercent(0);
+    }
+    el.playbackRate = playbackRate;
+    const nextReplay = replayCount + 1;
+    setReplayCount(nextReplay);
+    emitTel(true, maxPctRef.current, nextReplay, pausedCount);
+    el.play()
+      .then(() => {
+        setIsPlaying(true);
+        setIsPaused(false);
+        setStatusMessage(
+          audioMeta?.provider === 'groq_orpheus'
+            ? `Playing neural audio (${audioMeta.voice})`
+            : 'Playing audio clip...'
+        );
+      })
+      .catch(() => {
+        setStatusMessage('Audio could not auto-play — click Play again or use fallback speech.');
+      });
+  };
+
   const playText = (text: string, startPct = 0) => {
+    if (hasRealAudio && audioElRef.current) {
+      playRealAudio(startPct === 0);
+      return;
+    }
     stopPlayback();
 
     if (!text || text.trim().length === 0) {
       setStatusMessage('No spoken text provided for this segment.');
       return;
     }
+
+    const nextReplay = startPct === 0 ? replayCount + 1 : replayCount;
+    if (startPct === 0) setReplayCount(nextReplay);
+    emitTel(true, Math.max(startPct, 10), nextReplay, pausedCount);
 
     const estimatedDuration = Math.max(4, (text.split(' ').length / (2.5 * playbackRate)));
     const startTime = Date.now() - (startPct / 100) * estimatedDuration * 1000;
@@ -144,13 +222,14 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
         utterance.onstart = () => {
           setIsPlaying(true);
           setIsPaused(false);
-          setStatusMessage('Audio streaming live through browser speech synthesizer...');
+          setStatusMessage('Playing spoken narration...');
         };
 
         utterance.onend = () => {
           setIsPlaying(false);
           setIsPaused(false);
           setProgressPercent(100);
+          emitTel(true, 100, nextReplay, pausedCount);
           if (timerRef.current) clearInterval(timerRef.current);
           setStatusMessage('Playback finished.');
         };
@@ -180,6 +259,7 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
       const elapsed = (Date.now() - startTime) / 1000;
       const pct = Math.min(100, Math.round((elapsed / estimatedDuration) * 100));
       setProgressPercent(pct);
+      emitTel(true, pct, nextReplay, pausedCount);
       if (pct >= 100) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -190,7 +270,12 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
 
   const handlePlayPause = () => {
     if (isPlaying) {
-      if (speechSupported && window.speechSynthesis.speaking) {
+      const nextPause = pausedCount + 1;
+      setPausedCount(nextPause);
+      emitTel(true, progressPercent, replayCount, nextPause);
+      if (hasRealAudio && audioElRef.current) {
+        audioElRef.current.pause();
+      } else if (speechSupported && window.speechSynthesis.speaking) {
         window.speechSynthesis.pause();
       }
       if (timerRef.current) {
@@ -201,7 +286,13 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
       setIsPlaying(false);
       setStatusMessage('Audio paused.');
     } else if (isPaused) {
-      if (speechSupported && window.speechSynthesis.paused) {
+      if (hasRealAudio && audioElRef.current) {
+        audioElRef.current.playbackRate = playbackRate;
+        audioElRef.current.play().catch(() => {});
+        setIsPlaying(true);
+        setIsPaused(false);
+        setStatusMessage('Resumed audio playback.');
+      } else if (speechSupported && window.speechSynthesis.paused) {
         window.speechSynthesis.resume();
         setIsPlaying(true);
         setIsPaused(false);
@@ -246,6 +337,28 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
 
   return (
     <div className={`bg-white rounded-2xl border border-[#E2D6F8] shadow-sm overflow-hidden ${className}`}>
+      {resolvedAudioUrl && (
+        <audio
+          ref={audioElRef}
+          src={resolvedAudioUrl}
+          preload="metadata"
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            if (el.duration > 0) {
+              const pct = Math.min(100, Math.round((el.currentTime / el.duration) * 100));
+              setProgressPercent(pct);
+              emitTel(true, pct, replayCount, pausedCount);
+            }
+          }}
+          onEnded={() => {
+            setIsPlaying(false);
+            setIsPaused(false);
+            setProgressPercent(100);
+            emitTel(true, 100, replayCount, pausedCount);
+            setStatusMessage('Playback finished.');
+          }}
+        />
+      )}
       {/* Player Header */}
       <div className="bg-[#FAF8FF] px-4 py-3 border-b border-[#E2D6F8] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -359,14 +472,16 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
             </button>
           </div>
 
-          {/* Toggle Transcript */}
-          <button
-            onClick={() => setShowTranscript(!showTranscript)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-[#E2D6F8] bg-white text-[#7041C6] hover:bg-purple-50 transition-all"
-          >
-            <Subtitles className="w-3.5 h-3.5" />
-            {showTranscript ? 'Hide Transcript' : 'Show Transcript'}
-          </button>
+          {/* Toggle Transcript (hidden during live listening assessment!) */}
+          {!hideTranscript && (
+            <button
+              onClick={() => setShowTranscript(!showTranscript)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-[#E2D6F8] bg-white text-[#7041C6] hover:bg-purple-50 transition-all"
+            >
+              <Subtitles className="w-3.5 h-3.5" />
+              {showTranscript ? 'Hide Transcript' : 'Show Transcript'}
+            </button>
+          )}
         </div>
 
         {/* Sound Cue or Listen Target Indicator */}
@@ -407,7 +522,7 @@ export const AudioPlayerWeb: React.FC<AudioPlayerWebProps> = ({
       )}
 
       {/* Spoken Text / Subtitles Banner */}
-      {showTranscript && (
+      {!hideTranscript && showTranscript && (
         <div className="p-4 bg-white border-t border-[#E2D6F8] space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-bold text-xs text-[#24163D] flex items-center gap-1">

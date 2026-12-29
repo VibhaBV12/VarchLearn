@@ -9,14 +9,17 @@ import {
   Search,
   Send,
   Share2,
+  Sparkles,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
+import { MultimodalStudioModal } from '../components/MultimodalStudioModal';
 
 export const QuizzesSpacesPage: React.FC = () => {
   const { assessments, classes, publishAssessment } = useAdmin();
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('All');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showStudio, setShowStudio] = useState(false);
 
   const filtered = assessments.filter((a) => {
     const matchesSearch =
@@ -42,12 +45,21 @@ export const QuizzesSpacesPage: React.FC = () => {
             Launch an existing quiz on this desktop, copy its shareable link for students, or create a new learning space.
           </p>
         </div>
-        <Link
-          to="/create-space"
-          className="px-4 py-2.5 rounded-xl bg-[#7041C6] hover:bg-[#532B9E] text-white text-sm font-bold flex items-center gap-2 shadow-sm"
-        >
-          <PlusCircle className="w-4 h-4" /> Create New Space & Quiz
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setShowStudio(true)}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-[#7041C6] hover:opacity-95 text-white text-sm font-bold flex items-center gap-2 shadow-sm"
+          >
+            <Sparkles className="w-4 h-4" /> Multimodal VARK Studio
+          </button>
+          <Link
+            to="/create-space"
+            className="px-4 py-2.5 rounded-xl bg-[#7041C6] hover:bg-[#532B9E] text-white text-sm font-bold flex items-center gap-2 shadow-sm"
+          >
+            <PlusCircle className="w-4 h-4" /> Create New Space & Quiz
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}
@@ -145,6 +157,8 @@ export const QuizzesSpacesPage: React.FC = () => {
           ))}
         </div>
       )}
+
+      {showStudio && <MultimodalStudioModal onClose={() => setShowStudio(false)} />}
     </div>
   );
 };

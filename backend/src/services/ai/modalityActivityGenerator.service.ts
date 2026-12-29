@@ -55,7 +55,7 @@ export class ModalityActivityGenerator {
         const v = ActivitySchemaValidator.validateAndRepair(draft);
         return v.isValid && v.specification ? { ok: true, value: v.specification } : { ok: false, error: v.errors.join('; ') };
       },
-      { temperature: 0.4, maxOutputTokens: 5000, useCache: !input.forceRefresh }
+      { temperature: 0.4, maxOutputTokens: 3500, useCache: !input.forceRefresh }
     );
 
     return { specification: value, isCached, source: `groq (${model})` };

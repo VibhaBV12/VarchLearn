@@ -12,66 +12,174 @@ import {
 import {
   buildVarkDiagnosticReport,
   ModalityInputStats,
+  ScoredQuestionItem,
 } from '../services/analytics/varkDiagnostics.service';
+import { AnswerEvaluationService } from '../services/ai/answerEvaluation.service';
+import { calculateExpectedTimeSeconds } from '../../../shared/utils/performanceScoring';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { ModalityKey, QuestionTelemetry } from '../../../shared/types';
+import { AssessmentTaskKind, ModalityKey, QuestionTelemetry } from '../../../shared/types';
 
 function extractModalityStats(
   assessmentActivities: Array<{
     activityId: string;
     modality: ModalityKey;
     subject?: string;
-    questions: Array<{ id: string; correctIndex: number; type?: string }>;
+    estimatedMinutes?: number;
+    customization?: any;
+    questions: Array<{ id: string; orderIndex?: number; correctIndex: number; type?: string }>;
   }>,
   resultsMap: Record<string, any>,
-  rawTelemetry: Record<string, QuestionTelemetry> = {}
-): ModalityInputStats[] {
+  rawTelemetry: Record<string, QuestionTelemetry> = {},
+  shortAnswerScores: Record<string, number> = {},
+  overallActualTimeSec = 0
+): { inputs: ModalityInputStats[]; scoredItems: ScoredQuestionItem[]; totalExpectedTimeSec: number } {
   const byMod = new Map<ModalityKey, ModalityInputStats>();
+  const scoredItems: ScoredQuestionItem[] = [];
   for (const mod of ASSESSMENT_MODALITY_ORDER) {
     byMod.set(mod, {
       modality: mod,
       correctCount: 0,
       wrongCount: 0,
+      unansweredCount: 0,
       totalCount: 0,
+      expectedTimeSec: 0,
+      actualTimeSec: 0,
       questionTelemetry: [],
     });
   }
 
+  let totalExpectedTimeSec = 0;
+
   for (const cfg of assessmentActivities) {
     const entry = resultsMap[cfg.activityId];
     const bucket = byMod.get(cfg.modality)!;
-    if (!entry) continue;
+    const custom = (cfg.customization && typeof cfg.customization === 'object') ? cfg.customization : {};
+    const qTaskKinds: Record<string, AssessmentTaskKind> = custom.questionTaskKinds || {};
+    const qCardJumbles: Record<string, any> = custom.questionCardJumbles || {};
+    const qVisualPairs: Record<string, any> = custom.questionVisualPairs || {};
+    const qReadWrite: Record<string, any> = custom.questionReadWriteSpecs || {};
 
-    const qAnswers: Record<string, number> = entry.questionAnswers || {};
-    const qIds = Object.keys(qAnswers);
+    const qAnswers: Record<string, any> = entry?.questionAnswers || {};
+    const actExpectedSec =
+      cfg.questions.length > 0
+        ? calculateExpectedTimeSeconds(cfg.questions.length, cfg.estimatedMinutes)
+        : 0;
+    bucket.expectedTimeSec = (bucket.expectedTimeSec || 0) + actExpectedSec;
+    totalExpectedTimeSec += actExpectedSec;
 
-    if (cfg.questions.length > 0 && qIds.length > 0) {
-      for (const q of cfg.questions) {
-        if (qAnswers[q.id] === undefined) continue;
+    if (cfg.questions.length > 0) {
+      let actActualFromTelemetry = 0;
+      for (let qIdx = 0; qIdx < cfg.questions.length; qIdx++) {
+        const q = cfg.questions[qIdx];
+        const ordKey = String(q.orderIndex ?? qIdx);
+        const taskKind = qTaskKinds[ordKey] || qTaskKinds[String(qIdx)];
+        const t = rawTelemetry[q.id] || entry?.questionTelemetry?.[q.id];
+        const kinDone = cfg.modality === 'kinesthetic' && Boolean(t?.kinestheticCompleted);
+        const kinAttempted = cfg.modality === 'kinesthetic' && Boolean(t?.kinestheticAttempted);
+        const hasMcq = qAnswers[q.id] !== undefined;
+        const cardSpec = qCardJumbles[ordKey] || qCardJumbles[String(qIdx)];
+        const pairSpec = qVisualPairs[ordKey] || qVisualPairs[String(qIdx)];
+        const rwSpec = qReadWrite[ordKey] || qReadWrite[String(qIdx)];
+
+        let isCorrect = false;
+        let hasSubmission = hasMcq || kinDone || kinAttempted;
+        let rubricScore: number | undefined;
+
+        if (taskKind === 'visual_card_jumble' && cardSpec && t?.selectedCardId) {
+          hasSubmission = true;
+          isCorrect = String(t.selectedCardId) === String(cardSpec.targetCardId);
+        } else if (
+          (taskKind === 'audio_to_visual_match' || taskKind === 'visual_spot_correct') &&
+          pairSpec &&
+          t?.selectedOptionId
+        ) {
+          hasSubmission = true;
+          isCorrect = String(t.selectedOptionId) === String(pairSpec.correctOptionId);
+        } else if (taskKind === 'read_write_cloze' && rwSpec?.cloze && hasMcq) {
+          hasSubmission = true;
+          isCorrect =
+            String(qAnswers[q.id]).trim().toLowerCase() === String(rwSpec.cloze.answer).trim().toLowerCase() ||
+            Number(qAnswers[q.id]) === q.correctIndex;
+        } else if (taskKind === 'read_write_sequence' && rwSpec?.sequence?.orderedSentences && Array.isArray(qAnswers[q.id])) {
+          hasSubmission = true;
+          const expected = rwSpec.sequence.orderedSentences.map((s: string) => s.trim().toLowerCase());
+          const submitted = (qAnswers[q.id] as string[]).map((s) => String(s).trim().toLowerCase());
+          isCorrect = expected.length === submitted.length && expected.every((s: string, i: number) => s === submitted[i]);
+        } else if (taskKind === 'read_write_short_answer' && (t?.writtenAnswer || typeof shortAnswerScores[q.id] === 'number')) {
+          hasSubmission = true;
+          rubricScore = typeof shortAnswerScores[q.id] === 'number' ? shortAnswerScores[q.id] : 0;
+          isCorrect = rubricScore >= 60;
+        } else {
+          const mcqCorrect = hasMcq && Number(qAnswers[q.id]) === q.correctIndex;
+          isCorrect = kinDone || mcqCorrect;
+        }
+
+        // Always include every assigned question in totalCount (timer-expired blanks count as unanswered!)
         bucket.totalCount += 1;
-        if (Number(qAnswers[q.id]) === q.correctIndex) {
+        if (!hasSubmission) {
+          bucket.unansweredCount = (bucket.unansweredCount || 0) + 1;
+        } else if (isCorrect) {
           bucket.correctCount += 1;
         } else {
           bucket.wrongCount += 1;
         }
-        const t = rawTelemetry[q.id] || entry.questionTelemetry?.[q.id];
-        if (t) {
-          bucket.questionTelemetry.push({
+
+        const qTimeSec = Number(t?.timeSpentSec || 0);
+        if (qTimeSec > 0) actActualFromTelemetry += qTimeSec;
+
+        const mergedTelemetry: QuestionTelemetry = {
+          questionId: q.id,
+          timeSpentSec: qTimeSec,
+          audioPlayed: Boolean(t?.audioPlayed),
+          audioListenPercent: Number(t?.audioListenPercent || 0),
+          replayCount: Number(t?.replayCount || 0),
+          audioPausedCount: t?.audioPausedCount,
+          answeredBeforeAudioEnd: t?.answeredBeforeAudioEnd,
+          kinestheticCompleted: kinDone,
+          kinestheticAttempted: kinAttempted,
+          kinestheticErrors: t?.kinestheticErrors,
+          kinestheticHintUsed: t?.kinestheticHintUsed,
+          firstTryCorrect: t?.firstTryCorrect,
+          taskKind: taskKind || t?.taskKind,
+          crossModalPair:
+            taskKind === 'audio_to_visual_match'
+              ? 'auditory->visual'
+              : taskKind === 'visual_card_jumble'
+                ? 'visual->recall'
+                : taskKind === 'read_write_short_answer'
+                  ? 'read->write'
+                  : t?.crossModalPair,
+          gridSize: cardSpec?.gridSize || t?.gridSize,
+          peekDurationSec: cardSpec?.peekDurationSec || t?.peekDurationSec,
+          shuffleCompleted: t?.shuffleCompleted,
+          selectedCardId: t?.selectedCardId,
+          selectedOptionId: t?.selectedOptionId,
+          readingTimeSec: t?.readingTimeSec,
+          writtenWordCount: t?.writtenWordCount,
+          rubricScore: rubricScore ?? t?.rubricScore,
+        };
+
+        if (hasSubmission) {
+          bucket.questionTelemetry.push(mergedTelemetry);
+          scoredItems.push({
             questionId: q.id,
-            timeSpentSec: Number(t.timeSpentSec || 0),
-            audioPlayed: Boolean(t.audioPlayed),
-            audioListenPercent: Number(t.audioListenPercent || 0),
-            replayCount: Number(t.replayCount || 0),
+            modality: cfg.modality,
+            isCorrect,
+            telemetry: mergedTelemetry,
           });
         }
       }
-    } else if (entry.totalCount) {
+
+      const fallbackActTime = Number(entry?.timeTakenSeconds || 0);
+      bucket.actualTimeSec = (bucket.actualTimeSec || 0) + (actActualFromTelemetry > 0 ? actActualFromTelemetry : fallbackActTime);
+    } else if (entry?.totalCount) {
       const total = Number(entry.totalCount) || 0;
       const correct = Number(entry.correctCount) || 0;
       bucket.totalCount += total;
       bucket.correctCount += correct;
       bucket.wrongCount += Math.max(0, total - correct);
+      bucket.actualTimeSec = (bucket.actualTimeSec || 0) + Number(entry.timeTakenSeconds || 0);
       if (entry.timeTakenSeconds && total > 0) {
         bucket.questionTelemetry.push({
           questionId: cfg.activityId,
@@ -81,7 +189,18 @@ function extractModalityStats(
     }
   }
 
-  return Array.from(byMod.values());
+  // If overall actual quiz time was supplied but per-modality telemetry times are 0, distribute proportionally by question count
+  const totalQ = Array.from(byMod.values()).reduce((s, b) => s + b.totalCount, 0);
+  const sumModTime = Array.from(byMod.values()).reduce((s, b) => s + (b.actualTimeSec || 0), 0);
+  if (overallActualTimeSec > 0 && sumModTime <= 0 && totalQ > 0) {
+    for (const b of byMod.values()) {
+      if (b.totalCount > 0) {
+        b.actualTimeSec = Math.round(((b.totalCount / totalQ) * overallActualTimeSec) * 10) / 10;
+      }
+    }
+  }
+
+  return { inputs: Array.from(byMod.values()), scoredItems, totalExpectedTimeSec };
 }
 
 export const assessmentController = {
@@ -432,17 +551,25 @@ export const assessmentController = {
       const questionTelemetryMap: Record<string, QuestionTelemetry> = req.body.questionTelemetry || {};
       const subjectName = assessment.activities[0]?.activity.subject || undefined;
 
-      const diagnosticInputs = extractModalityStats(
+      const { inputs: diagnosticInputs, scoredItems, totalExpectedTimeSec } = extractModalityStats(
         assessment.activities.map((cfg) => ({
           activityId: cfg.activityId,
           modality: cfg.activity.modality as ModalityKey,
           subject: cfg.activity.subject,
+          estimatedMinutes: cfg.activity.estimatedMinutes,
+          customization: cfg.activity.customization,
           questions: cfg.activity.questions,
         })),
         resultsMap,
-        questionTelemetryMap
+        questionTelemetryMap,
+        {},
+        totalTimeSeconds
       );
-      const diagnostics = buildVarkDiagnosticReport(diagnosticInputs, subjectName);
+      const diagnostics = buildVarkDiagnosticReport(diagnosticInputs, subjectName, scoredItems, {
+        expectedTimeSeconds: totalExpectedTimeSec,
+        actualTimeSeconds: totalTimeSeconds,
+        timedOut: Boolean(req.body.timedOut),
+      });
 
       const storedActivityResults = {
         ...resultsMap,
@@ -478,15 +605,22 @@ export const assessmentController = {
         },
       });
 
+      const mobileFinalScores = {
+        visual: diagnostics.modalities.visual.totalCount > 0 ? diagnostics.modalities.visual.combinedScorePercent ?? scores.visual : scores.visual,
+        auditory: diagnostics.modalities.auditory.totalCount > 0 ? diagnostics.modalities.auditory.combinedScorePercent ?? scores.auditory : scores.auditory,
+        read_write: diagnostics.modalities.read_write.totalCount > 0 ? diagnostics.modalities.read_write.combinedScorePercent ?? scores.read_write : scores.read_write,
+        kinesthetic: diagnostics.modalities.kinesthetic.totalCount > 0 ? diagnostics.modalities.kinesthetic.combinedScorePercent ?? scores.kinesthetic : scores.kinesthetic,
+      };
+
       const snapshot = await prisma.learningPreferenceSnapshot.create({
         data: {
           studentId,
           assessmentAttemptId: completedAttempt.id,
           assessmentName: assessment.name,
-          visual: scores.visual,
-          auditory: scores.auditory,
-          readWrite: scores.read_write,
-          kinesthetic: scores.kinesthetic,
+          visual: mobileFinalScores.visual,
+          auditory: mobileFinalScores.auditory,
+          readWrite: mobileFinalScores.read_write,
+          kinesthetic: mobileFinalScores.kinesthetic,
           totalTimeSeconds,
           scoringMethodUsed,
         },
@@ -500,8 +634,10 @@ export const assessmentController = {
           assessmentName: assessment.name,
           studentId,
           completedAt: snapshot.recordedAt.toISOString().slice(0, 10),
-          scores,
+          scores: mobileFinalScores,
           totalTimeSeconds,
+          expectedTimeSeconds: totalExpectedTimeSec,
+          timedOut: Boolean(req.body.timedOut),
           scoringMethodUsed,
         },
         diagnostics,
@@ -551,18 +687,123 @@ export const assessmentController = {
             topic: cfg.activity.topic,
             customization: cfg.activity.customization,
             questions: cfg.activity.questions.map((q, qIdx) => {
-              const qVisuals = (cfg.activity.customization as any)?.questionVisuals || {};
-              const qKinesthetics = (cfg.activity.customization as any)?.questionKinesthetics || {};
-              const visualDiagram = qVisuals[String(q.orderIndex ?? qIdx)] || qVisuals[String(qIdx)] || undefined;
-              const kinestheticActivity = qKinesthetics[String(q.orderIndex ?? qIdx)] || qKinesthetics[String(qIdx)] || undefined;
+              const custom = (cfg.activity.customization as any) || {};
+              const qVisuals = custom.questionVisuals || {};
+              const qKinesthetics = custom.questionKinesthetics || {};
+              const qTaskKinds = custom.questionTaskKinds || {};
+              const qCardJumbles = custom.questionCardJumbles || {};
+              const qVisualPairs = custom.questionVisualPairs || {};
+              const qAudioSpecs = custom.questionAudioSpecs || {};
+              const qReadWriteSpecs = custom.questionReadWriteSpecs || {};
+              const qChoiceImages = custom.questionChoiceImages || {};
+              const qImages = custom.questionImages || {};
+              const k1 = String(q.orderIndex ?? qIdx);
+              const k2 = String(qIdx);
+
+              const visualDiagram = qVisuals[k1] || qVisuals[k2] || undefined;
+              const kinestheticActivity = qKinesthetics[k1] || qKinesthetics[k2] || undefined;
+              const taskKind = qTaskKinds[k1] || qTaskKinds[k2] || undefined;
+              const cardRecallSpec = qCardJumbles[k1] || qCardJumbles[k2] || undefined;
+              const rawPair = qVisualPairs[k1] || qVisualPairs[k2] || undefined;
+              const rawAudio = qAudioSpecs[k1] || qAudioSpecs[k2] || undefined;
+              const rawRw = qReadWriteSpecs[k1] || qReadWriteSpecs[k2] || undefined;
+              const choiceImages = qChoiceImages[k1] || qChoiceImages[k2] || undefined;
+              const generatedImageUrl = qImages[k1] || qImages[k2] || undefined;
+
+              // Strip sensitive answer keys & teacher-only mutation notes for student/share links
+              const visualPairSpec = rawPair
+                ? {
+                    prompt: rawPair.prompt,
+                    options: (rawPair.options || []).map((o: any) => ({
+                      id: o.id,
+                      label: o.label,
+                      svgMarkup: o.svgMarkup,
+                      imageUrl: o.imageUrl,
+                      altText: o.altText,
+                    })),
+                  }
+                : undefined;
+
+              const audioAssessmentSpec = rawAudio
+                ? {
+                    mode: rawAudio.mode,
+                    title: rawAudio.title,
+                    hideTranscriptDuringTest: Boolean(rawAudio.hideTranscriptDuringTest),
+                    audioMeta: rawAudio.audioMeta,
+                    minListenPercentForFullCredit: rawAudio.minListenPercentForFullCredit,
+                    // Keep text hidden in UI (hideTranscriptDuringTest=true); omit from network payload whenever real audio URL exists
+                    ...(!rawAudio.hideTranscriptDuringTest || !rawAudio.audioMeta?.audioUrl
+                      ? { narrationScript: rawAudio.narrationScript }
+                      : {}),
+                    ...(rawAudio.visualMatch
+                      ? {
+                          visualMatch: {
+                            prompt: rawAudio.visualMatch.prompt,
+                            options: (rawAudio.visualMatch.options || []).map((o: any) => ({
+                              id: o.id,
+                              label: o.label,
+                              svgMarkup: o.svgMarkup,
+                              imageUrl: o.imageUrl,
+                              altText: o.altText,
+                            })),
+                          },
+                        }
+                      : {}),
+                  }
+                : undefined;
+
+              const readWriteTaskSpec = rawRw
+                ? {
+                    mode: rawRw.mode,
+                    title: rawRw.title,
+                    passage: rawRw.passage,
+                    vocabularyTerms: rawRw.vocabularyTerms,
+                    ...(rawRw.cloze
+                      ? {
+                          cloze: {
+                            textBefore: rawRw.cloze.textBefore,
+                            textAfter: rawRw.cloze.textAfter,
+                            pool: rawRw.cloze.pool,
+                          },
+                        }
+                      : {}),
+                    ...(rawRw.sequence
+                      ? {
+                          sequence: {
+                            prompt: rawRw.sequence.prompt,
+                            // Shuffle sentence order so students genuinely sequence them
+                            shuffledSentences: [...(rawRw.sequence.orderedSentences || [])].reverse(),
+                          },
+                        }
+                      : {}),
+                    ...(rawRw.shortAnswer
+                      ? {
+                          shortAnswer: {
+                            prompt: rawRw.shortAnswer.prompt,
+                            rubricCriteria: rawRw.shortAnswer.rubricCriteria,
+                            maxPoints: rawRw.shortAnswer.maxPoints,
+                            minWords: rawRw.shortAnswer.minWords,
+                          },
+                        }
+                      : {}),
+                  }
+                : undefined;
+
               return {
                 id: q.id,
                 type: q.type,
                 prompt: q.prompt,
                 options: q.options,
                 hint: q.hint ?? undefined,
+                ...(taskKind ? { taskKind } : {}),
                 ...(visualDiagram ? { visualDiagram } : {}),
                 ...(kinestheticActivity ? { kinestheticActivity } : {}),
+                ...(cardRecallSpec ? { cardRecallSpec } : {}),
+                ...(visualPairSpec ? { visualPairSpec } : {}),
+                ...(audioAssessmentSpec ? { audioAssessmentSpec } : {}),
+                ...(readWriteTaskSpec ? { readWriteTaskSpec } : {}),
+                ...(choiceImages ? { choiceImages } : {}),
+                ...(generatedImageUrl ? { generatedImageUrl } : {}),
               };
             }),
           },
@@ -608,6 +849,8 @@ export const assessmentController = {
         activityResults,
         questionTelemetry,
         totalTimeSeconds: clientTotalTime,
+        expectedTimeSeconds: clientExpectedTime,
+        timedOut,
       } = req.body;
 
       const assessment = await prisma.assessment.findUnique({
@@ -690,17 +933,68 @@ export const assessmentController = {
       });
 
       const finalTimeSec = Number(clientTotalTime) > 0 ? Math.round(Number(clientTotalTime)) : computedTime;
-      const diagnosticInputs = extractModalityStats(
+
+      // Grade any short written Read/Write answers server-side using AnswerEvaluationService
+      const shortAnswerScores: Record<string, number> = {};
+      for (const cfg of assessment.activities) {
+        const custom = (cfg.activity.customization as any) || {};
+        const rwSpecs = custom.questionReadWriteSpecs || {};
+        const taskKinds = custom.questionTaskKinds || {};
+        for (let qi = 0; qi < cfg.activity.questions.length; qi++) {
+          const q = cfg.activity.questions[qi];
+          const k = String(q.orderIndex ?? qi);
+          const tk = taskKinds[k] || taskKinds[String(qi)];
+          const rw = rwSpecs[k] || rwSpecs[String(qi)];
+          const t = telemetryMap[q.id];
+          if (tk === 'read_write_short_answer' && t?.writtenAnswer && String(t.writtenAnswer).trim().length > 0) {
+            try {
+              const evalRes = await AnswerEvaluationService.evaluateAnswer({
+                grade: cfg.activity.className,
+                subject: cfg.activity.subject,
+                topic: cfg.activity.topic,
+                question: rw?.shortAnswer?.prompt || q.prompt,
+                referenceAnswer: rw?.shortAnswer?.referenceAnswer || q.explanation || undefined,
+                studentAnswer: String(t.writtenAnswer).trim(),
+                rubricCriteria: rw?.shortAnswer?.rubricCriteria,
+                textbookId: cfg.activity.textbookId || undefined,
+                maxScore: rw?.shortAnswer?.maxPoints || 10,
+              });
+              shortAnswerScores[q.id] = evalRes.score;
+            } catch {
+              shortAnswerScores[q.id] = 0;
+            }
+          }
+        }
+      }
+
+      const { inputs: diagnosticInputs, scoredItems, totalExpectedTimeSec } = extractModalityStats(
         assessment.activities.map((cfg) => ({
           activityId: cfg.activityId,
           modality: cfg.activity.modality as ModalityKey,
           subject: cfg.activity.subject,
+          estimatedMinutes: cfg.activity.estimatedMinutes,
+          customization: cfg.activity.customization,
           questions: cfg.activity.questions,
         })),
         rawResults,
-        telemetryMap
+        telemetryMap,
+        shortAnswerScores,
+        finalTimeSec
       );
-      const diagnostics = buildVarkDiagnosticReport(diagnosticInputs, subjectName);
+      const resolvedExpectedTime =
+        Number(clientExpectedTime) > 0 ? Math.round(Number(clientExpectedTime)) : totalExpectedTimeSec;
+      const diagnostics = buildVarkDiagnosticReport(diagnosticInputs, subjectName, scoredItems, {
+        expectedTimeSeconds: resolvedExpectedTime,
+        actualTimeSeconds: finalTimeSec,
+        timedOut: Boolean(timedOut),
+      });
+      // Combined Performance Scores (70% Accuracy + 30% Time Efficiency) on 0-100 scale
+      const finalScores = {
+        visual: diagnostics.modalities.visual.totalCount > 0 ? diagnostics.modalities.visual.combinedScorePercent ?? diagnostics.modalities.visual.scorePercent : scores.visual,
+        auditory: diagnostics.modalities.auditory.totalCount > 0 ? diagnostics.modalities.auditory.combinedScorePercent ?? diagnostics.modalities.auditory.scorePercent : scores.auditory,
+        read_write: diagnostics.modalities.read_write.totalCount > 0 ? diagnostics.modalities.read_write.combinedScorePercent ?? diagnostics.modalities.read_write.scorePercent : scores.read_write,
+        kinesthetic: diagnostics.modalities.kinesthetic.totalCount > 0 ? diagnostics.modalities.kinesthetic.combinedScorePercent ?? diagnostics.modalities.kinesthetic.scorePercent : scores.kinesthetic,
+      };
 
       const storedActivityResults = {
         ...rawResults,
@@ -745,10 +1039,10 @@ export const assessmentController = {
         ? await prisma.learningPreferenceSnapshot.update({
             where: { id: existingSnap.id },
             data: {
-              visual: scores.visual,
-              auditory: scores.auditory,
-              readWrite: scores.read_write,
-              kinesthetic: scores.kinesthetic,
+              visual: finalScores.visual,
+              auditory: finalScores.auditory,
+              readWrite: finalScores.read_write,
+              kinesthetic: finalScores.kinesthetic,
               totalTimeSeconds: finalTimeSec,
               recordedAt: new Date(),
             },
@@ -758,10 +1052,10 @@ export const assessmentController = {
               studentId: targetStudent.id,
               assessmentAttemptId: completedAttempt.id,
               assessmentName: assessment.name,
-              visual: scores.visual,
-              auditory: scores.auditory,
-              readWrite: scores.read_write,
-              kinesthetic: scores.kinesthetic,
+              visual: finalScores.visual,
+              auditory: finalScores.auditory,
+              readWrite: finalScores.read_write,
+              kinesthetic: finalScores.kinesthetic,
               totalTimeSeconds: finalTimeSec,
               scoringMethodUsed: assessment.activities[0]?.scoringMethod || 'correctness_only',
             },
@@ -782,8 +1076,10 @@ export const assessmentController = {
           id: snapshot.id,
           assessmentId,
           assessmentName: assessment.name,
-          scores,
+          scores: finalScores,
           totalTimeSeconds: finalTimeSec,
+          expectedTimeSeconds: resolvedExpectedTime,
+          timedOut: Boolean(timedOut),
           completedAt: snapshot.recordedAt.toISOString().slice(0, 10),
         },
         diagnostics,

@@ -45,7 +45,7 @@ export class ModalityGenerationService {
         const v = QualityValidationService.validateWithSchema(allModalitiesRepresentationSchema, raw, 'AllModalities');
         return v.isValid && v.data ? { ok: true, value: v.data } : { ok: false, error: v.errors.join('; ') };
       },
-      { temperature: 0.4, maxOutputTokens: 7000, useCache: !input.forceRefresh }
+      { temperature: 0.4, maxOutputTokens: 4200, useCache: !input.forceRefresh }
     );
 
     // Generate real visual image assets so the visual modality and picture games never render empty

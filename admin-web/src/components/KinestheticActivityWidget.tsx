@@ -13,7 +13,8 @@ import {
   KinestheticMathLabType,
   KinestheticSimulationVisualKind,
 } from '../../../shared/types';
-import { ILLUSTRATIONS } from '../../../shared/utils/illustrations';
+import { ComparisonSimulatorLab } from './ComparisonSimulatorLab';
+import { GenericDragDropDiagramLab } from './GenericDragDropDiagramLab';
 
 export interface KinestheticActivityWidgetProps {
   /** AI-generated, topic-exact interactive specification. When present, takes top priority. */
@@ -30,6 +31,8 @@ export interface KinestheticActivityWidgetProps {
   showRegenerate?: boolean;
   /** 0 for first kinesthetic question, 1 for second question (same activity, different portion!). */
   portionIndex?: number;
+  /** Called whenever the student correctly completes (or resets) the hands-on activity. */
+  onComplete?: (completed: boolean) => void;
 }
 
 // =========================================================================
@@ -46,8 +49,84 @@ function buildStrictFallbackSpec(
   const t = `${topic} ${subject}`.toLowerCase();
   const isMath = /\bmath|mathematics|arithmetic|geometry|algebra\b/i.test(subject);
 
+  const MATTER_RE =
+    /\b(state.*matter|solid|liquid|\bgas\b|steam|vapou?r|melt|boil|freeze|evaporat|condens|particle|atom|molecule|perfume|stove)\b/;
+  const TWO_SEED_DEPTH_RE =
+    /\btwo\s+seeds?\b|\bplanting\s+depth\b|\bshallow\b.*\bdeep\b|\bdeep\b.*\bshallow\b|\bseed\b.*\b(depth|deeper|shallow|taller)\b/;
+
+  // 0. Two-Entity Comparison Simulators (NEVER hijack with plant_label or liquid particles!)
+  if (TWO_SEED_DEPTH_RE.test(t)) {
+    return {
+      kind: 'comparison_sim',
+      title: 'Compare Two Seeds: Shallow vs Deep',
+      instruction: 'Move both depth sliders to compare how each seed grows, then pick your prediction and click Check Answer.',
+      hideMcqOptions: true,
+      comparisonSim: {
+        variableLabel: 'Planting Depth',
+        unit: ' cm',
+        min: 1,
+        max: 10,
+        outcomeLabel: 'Plant Height',
+        outcomeUnit: 'cm',
+        visualScene: 'seed_depth',
+        entityA: { id: 'A', label: 'Seed A (Shallow)', initialValue: 2 },
+        entityB: { id: 'B', label: 'Seed B (Deep)', initialValue: 8 },
+        outcomeCurve: { optimalValue: 2.5, maxOutcome: 24, minOutcome: 4, spread: 3.5 },
+        question: 'When one seed is planted shallow and one is planted deep, which plant will likely grow taller?',
+        correctEntityId: 'A',
+        explanation: 'Seeds planted at a moderate shallow depth reach air and sunlight faster, while deeply buried seeds use up energy before emerging.',
+      },
+    };
+  }
+  if (/\bramp\b|\bslope\b|\bsteep\b.*\bgentle\b|\bgentle\b.*\bsteep\b/.test(t)) {
+    return {
+      kind: 'comparison_sim',
+      title: 'Compare Two Ramps: Gentle vs Steep',
+      instruction: 'Adjust both ramp angles to compare ball speed, then choose which rolls faster!',
+      hideMcqOptions: true,
+      comparisonSim: {
+        variableLabel: 'Ramp Angle',
+        unit: '°',
+        min: 5,
+        max: 60,
+        outcomeLabel: 'Speed',
+        outcomeUnit: 'm/s',
+        visualScene: 'ramp_speed',
+        entityA: { id: 'A', label: 'Ramp A (Gentle)', initialValue: 15 },
+        entityB: { id: 'B', label: 'Ramp B (Steep)', initialValue: 45 },
+        outcomeCurve: { optimalValue: 60, maxOutcome: 12, minOutcome: 2, spread: 32 },
+        question: 'Which ramp gives the ball a faster speed at the bottom?',
+        correctEntityId: 'B',
+        explanation: 'A steeper ramp lets gravity accelerate the ball more strongly along the slope.',
+      },
+    };
+  }
+  if (/\bplant\b.*\b(sunlight|shade)\b|\btwo\s+plants?\b/.test(t)) {
+    return {
+      kind: 'comparison_sim',
+      title: 'Compare Two Plants: Sunlight vs Shade',
+      instruction: 'Compare sunlight exposure for both plants, then predict which grows healthier and taller.',
+      hideMcqOptions: true,
+      comparisonSim: {
+        variableLabel: 'Sunlight',
+        unit: ' hrs',
+        min: 0,
+        max: 12,
+        outcomeLabel: 'Growth',
+        outcomeUnit: 'cm',
+        visualScene: 'plant_sunlight',
+        entityA: { id: 'A', label: 'Plant A (Shady)', initialValue: 1 },
+        entityB: { id: 'B', label: 'Plant B (Sunny)', initialValue: 7 },
+        outcomeCurve: { optimalValue: 7.5, maxOutcome: 26, minOutcome: 5, spread: 4 },
+        question: 'Which plant receives better conditions to grow taller?',
+        correctEntityId: 'B',
+        explanation: 'Balanced daily sunlight helps leaves perform photosynthesis and produce food for steady growth.',
+      },
+    };
+  }
+
   // 1. States of Matter / Heating / Melting / Evaporation / Steam / Particles (Science)
-  if (/state.*matter|solid|liquid|\bgas\b|steam|vapou?r|melt|boil|freeze|evaporat|condens|particle|perfume|stove/.test(t)) {
+  if (MATTER_RE.test(t)) {
     const isSecond = portionIndex % 2 === 1;
     return {
       kind: 'simulation_slider',
@@ -85,13 +164,44 @@ function buildStrictFallbackSpec(
     };
   }
 
-  // 2. Plant Parts (EVS / Science)
-  if (/\bplant\b|\bflower\b|\bleaf\b|\bleaves\b|\broot\b|\broots\b|\bstem\b|photosynth/.test(t)) {
+  // 2. Plant Parts Labeling (ONLY for actual plant-part identification/labeling — NEVER depth/growth/comparison!)
+  if (
+    /\b(parts?\s+of\s+a?\s*plant|label\s+(?:the\s+)?plant|flower.*leaf.*stem|root.*stem.*leaf)\b|\b(plant|flower|leaf|leaves|roots?|stem)\b/.test(t) &&
+    !/\b(depth|two\s+seeds?|shallow|deep|germinat|taller|sunlight|shade|grow\s+faster|grow\s+slower)\b/.test(t)
+  ) {
     return {
-      kind: 'math_lab',
+      kind: 'drag_drop_diagram',
       title: 'Label the Plant Parts',
-      instruction: 'Drag (or tap) each plant part label onto the matching spot on the diagram.',
-      mathLab: { labType: 'plant_label' },
+      instruction: 'Drag (or tap) each unplaced label onto its matching spot, then click Check Placement.',
+      hideMcqOptions: true,
+      dragDropDiagram: {
+        diagram: {
+          archetype: 'layered_cross_section',
+          sceneTheme: 'plant_soil',
+          title: 'Plant Parts',
+          boundaryLabel: 'Soil Surface',
+          parts: [
+            { id: 'flower', label: 'Flower', zone: 'above' },
+            { id: 'leaf', label: 'Leaf', zone: 'above' },
+            { id: 'stem', label: 'Stem', zone: 'above' },
+            { id: 'roots', label: 'Roots', zone: 'below' },
+          ],
+          showPartLabels: false,
+        },
+        labels: [
+          { id: 'l_flower', text: 'Flower' },
+          { id: 'l_leaf', text: 'Leaf' },
+          { id: 'l_stem', text: 'Stem' },
+          { id: 'l_roots', text: 'Roots' },
+        ],
+        targets: [
+          { id: 't_flower', partId: 'flower', expectedLabelId: 'l_flower' },
+          { id: 't_leaf', partId: 'leaf', expectedLabelId: 'l_leaf' },
+          { id: 't_stem', partId: 'stem', expectedLabelId: 'l_stem' },
+          { id: 't_roots', partId: 'roots', expectedLabelId: 'l_roots' },
+        ],
+        hideMcqOptions: true,
+      },
     };
   }
 
@@ -125,7 +235,8 @@ function buildStrictFallbackSpec(
   // 4. Math-specific manipulatives (ONLY when subject is Maths or clearly math topic!)
   if (isMath || /\bfractions?\b|\bnumerator\b|\bdenominator\b|\bperimeter\b|\barea\b|\bmultipl|\brupees?\b/.test(t)) {
     if (/\bfractions?\b|\bnumerator\b|\bdenominator\b|\bhalf\b|\bquarter\b|\bthird\b/.test(t)) {
-      const targetFrac: '1/2' | '3/4' = portionIndex % 2 === 1 ? '3/4' : '1/2';
+      const detected = extractFractionFromText(topic);
+      const targetFrac: string = detected || (portionIndex % 2 === 1 ? '3/4' : '1/2');
       return {
         kind: 'math_lab',
         title: `Fraction Tiles: Build ${targetFrac}`,
@@ -341,7 +452,63 @@ const SimulationVisualSvg: React.FC<{
       </svg>
     );
   }
-  // Thermometer / generic proportional bar
+  if (kind === 'depth_scale') {
+    const soilY = 42;
+    const seedY = soilY + 12 + ratio * 66;
+    return (
+      <svg viewBox="0 0 260 136" className="w-full max-w-[300px] h-auto mx-auto">
+        <rect x="10" y="8" width="240" height={soilY - 8} rx="12" fill="#E0F2FE" />
+        <rect x="10" y={soilY} width="240" height="86" rx="10" fill="#92400E" />
+        <line x1="10" y1={soilY} x2="250" y2={soilY} stroke="#15803D" strokeWidth="5" />
+        <line x1="76" y1={soilY} x2="76" y2={seedY} stroke="#FDE68A" strokeWidth="2.5" strokeDasharray="4,2" />
+        <ellipse cx="130" cy={seedY} rx="12" ry="8" fill="#FDE68A" stroke="#B45309" strokeWidth="2" />
+        <text x="86" y={(soilY + seedY) / 2 + 4} fontSize="11" fontWeight="bold" fill="#FDE68A">
+          {value}{unit}
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'growth_bar') {
+    const h = Math.max(12, Math.round(ratio * 84));
+    return (
+      <svg viewBox="0 0 260 126" className="w-full max-w-[300px] h-auto mx-auto">
+        <rect x="10" y="8" width="240" height="110" rx="14" fill="#F0FDF4" stroke="#86EFAC" strokeWidth="2" />
+        <rect x="102" y={100 - h} width="56" height={h} rx="10" fill="#16A34A" />
+        <text x="130" y="113" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#14532D">
+          {value}{unit}
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'level_gauge') {
+    const h = Math.max(12, Math.round(ratio * 84));
+    return (
+      <svg viewBox="0 0 260 126" className="w-full max-w-[300px] h-auto mx-auto">
+        <rect x="10" y="8" width="240" height="110" rx="14" fill="#F0F9FF" stroke="#BAE6FD" strokeWidth="2" />
+        <rect x="104" y="18" width="52" height="82" rx="10" fill="#E2E8F0" />
+        <rect x="104" y={100 - h} width="52" height={h} rx="10" fill="#0EA5E9" />
+        <text x="130" y="113" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#075985">
+          {value}{unit}
+        </text>
+      </svg>
+    );
+  }
+  if (kind === 'temperature_gauge' || kind === 'thermometer') {
+    const h = Math.max(10, Math.round(ratio * 72));
+    const hot = ratio > 0.55;
+    return (
+      <svg viewBox="0 0 260 126" className="w-full max-w-[300px] h-auto mx-auto">
+        <rect x="10" y="8" width="240" height="110" rx="14" fill="#FAF8FF" stroke="#DDD0F5" strokeWidth="2" />
+        <rect x="118" y="18" width="24" height="76" rx="12" fill="#E2E8F0" stroke="#475569" strokeWidth="2" />
+        <rect x="122" y={90 - h} width="16" height={h} rx="8" fill={hot ? '#EF4444' : '#0EA5E9'} />
+        <circle cx="130" cy="96" r="15" fill={hot ? '#EF4444' : '#0EA5E9'} stroke="#475569" strokeWidth="2" />
+        <text x="176" y="64" fontSize="14" fontWeight="bold" fill="#39245F">
+          {value}{unit}
+        </text>
+      </svg>
+    );
+  }
+  // Generic proportional bar
   return (
     <svg viewBox="0 0 260 110" className="w-full max-w-[280px] h-auto mx-auto">
       <rect x="10" y="10" width="240" height="90" rx="14" fill="#FAF8FF" stroke="#DDD0F5" strokeWidth="2" />
@@ -357,11 +524,38 @@ const SimulationVisualSvg: React.FC<{
 // =========================================================================
 // 1. DATA-DRIVEN SIMULATION SLIDER
 // =========================================================================
-const SimulationSliderLab: React.FC<{ sim: NonNullable<KinestheticActivitySpec['simulationSlider']> }> = ({ sim }) => {
+const SimulationSliderLab: React.FC<{
+  sim: NonNullable<KinestheticActivitySpec['simulationSlider']>;
+  isMatterTopic: boolean;
+  onDone?: (ok: boolean) => void;
+}> = ({ sim, isMatterTopic, onDone }) => {
   const [val, setVal] = useState(sim.initial);
   const sortedStates = useMemo(() => [...sim.states].sort((a, b) => a.maxVal - b.maxVal), [sim.states]);
   const activeState = sortedStates.find((s) => val <= s.maxVal) || sortedStates[sortedStates.length - 1];
+  const [visitedStates, setVisitedStates] = useState<string[]>([activeState.label]);
   const ratio = Math.max(0, Math.min(1, (val - sim.min) / Math.max(1, sim.max - sim.min)));
+
+  // Domain guard: never render solid/liquid/gas bouncing particles on non-matter topics!
+  const safeVisualKind: KinestheticSimulationVisualKind =
+    /^particles_(solid|liquid|gas)$/.test(activeState.visualKind) && !isMatterTopic
+      ? /depth/i.test(sim.variableLabel)
+        ? 'depth_scale'
+        : /temp|heat/i.test(sim.variableLabel)
+          ? 'temperature_gauge'
+          : 'growth_bar'
+      : activeState.visualKind;
+
+  const handleSlide = (nextVal: number) => {
+    setVal(nextVal);
+    const nextState = sortedStates.find((s) => nextVal <= s.maxVal) || sortedStates[sortedStates.length - 1];
+    if (!visitedStates.includes(nextState.label)) {
+      const updated = [...visitedStates, nextState.label];
+      setVisitedStates(updated);
+      if (updated.length >= 2) {
+        onDone?.(true);
+      }
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -369,7 +563,7 @@ const SimulationSliderLab: React.FC<{ sim: NonNullable<KinestheticActivitySpec['
         <span className="px-3 py-1 rounded-full bg-white border border-[#D9C7F7] text-xs font-extrabold text-[#5B21B6]">
           {activeState.label}
         </span>
-        <SimulationVisualSvg kind={activeState.visualKind} ratio={ratio} value={val} unit={sim.unit} />
+        <SimulationVisualSvg kind={safeVisualKind} ratio={ratio} value={val} unit={sim.unit} />
         <p className="text-xs text-[#4A3B69] text-center max-w-md leading-relaxed">{activeState.description}</p>
       </div>
 
@@ -383,7 +577,7 @@ const SimulationSliderLab: React.FC<{ sim: NonNullable<KinestheticActivitySpec['
           min={sim.min}
           max={sim.max}
           value={val}
-          onChange={(e) => setVal(Number(e.target.value))}
+          onChange={(e) => handleSlide(Number(e.target.value))}
           className="w-full accent-emerald-600 cursor-pointer"
         />
         <div className="flex justify-between text-[10px] font-bold text-[#8F84A6]">
@@ -398,7 +592,10 @@ const SimulationSliderLab: React.FC<{ sim: NonNullable<KinestheticActivitySpec['
 // =========================================================================
 // 2. DATA-DRIVEN SORTING BINS
 // =========================================================================
-const SortingBinsLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['sortingBins']> }> = ({ data }) => {
+const SortingBinsLab: React.FC<{
+  data: NonNullable<KinestheticActivitySpec['sortingBins']>;
+  onDone?: (ok: boolean) => void;
+}> = ({ data, onDone }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [placed, setPlaced] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState(false);
@@ -407,11 +604,17 @@ const SortingBinsLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['sort
     setPlaced((prev) => ({ ...prev, [itemId]: binId }));
     setSelectedId(null);
     setChecked(false);
+    onDone?.(false);
   };
 
   const unplaced = data.items.filter((it) => !placed[it.id]);
   const allPlaced = unplaced.length === 0;
   const allRight = data.items.every((it) => placed[it.id] === it.binId);
+
+  const handleCheck = () => {
+    setChecked(true);
+    onDone?.(allRight);
+  };
 
   return (
     <div className="space-y-3">
@@ -500,7 +703,7 @@ const SortingBinsLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['sort
         <button
           type="button"
           disabled={!allPlaced}
-          onClick={() => setChecked(true)}
+          onClick={handleCheck}
           className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold disabled:opacity-40"
         >
           Check Groups
@@ -510,6 +713,7 @@ const SortingBinsLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['sort
           onClick={() => {
             setPlaced({});
             setChecked(false);
+            onDone?.(false);
           }}
           className="px-3 py-2 rounded-xl bg-white border border-[#E2D6F8] text-xs font-bold text-[#64587A]"
         >
@@ -528,7 +732,7 @@ const SortingBinsLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['sort
 // =========================================================================
 // 3. DATA-DRIVEN SEQUENCE & ORDERING
 // =========================================================================
-const SequenceOrderLab: React.FC<{ steps: string[] }> = ({ steps }) => {
+const SequenceOrderLab: React.FC<{ steps: string[]; onDone?: (ok: boolean) => void }> = ({ steps, onDone }) => {
   const initialShuffled = useMemo(() => {
     const copy = [...steps];
     if (copy.length >= 2) [copy[0], copy[copy.length - 1]] = [copy[copy.length - 1], copy[0]];
@@ -546,9 +750,15 @@ const SequenceOrderLab: React.FC<{ steps: string[] }> = ({ steps }) => {
     [next[idx], next[target]] = [next[target], next[idx]];
     setItems(next);
     setChecked(false);
+    onDone?.(false);
   };
 
   const allRight = items.every((val, i) => val === steps[i]);
+
+  const handleCheck = () => {
+    setChecked(true);
+    onDone?.(allRight);
+  };
 
   return (
     <div className="space-y-2.5">
@@ -586,7 +796,7 @@ const SequenceOrderLab: React.FC<{ steps: string[] }> = ({ steps }) => {
         })}
       </div>
       <div className="flex items-center gap-2">
-        <button type="button" onClick={() => setChecked(true)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">
+        <button type="button" onClick={handleCheck} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">
           Check Order
         </button>
         {checked && allRight && (
@@ -602,7 +812,10 @@ const SequenceOrderLab: React.FC<{ steps: string[] }> = ({ steps }) => {
 // =========================================================================
 // 4. DATA-DRIVEN MATCH PAIRS
 // =========================================================================
-const MatchingPairsLab: React.FC<{ pairs: Array<{ left: string; right: string }> }> = ({ pairs }) => {
+const MatchingPairsLab: React.FC<{
+  pairs: Array<{ left: string; right: string }>;
+  onDone?: (ok: boolean) => void;
+}> = ({ pairs, onDone }) => {
   const rightShuffled = useMemo(() => [...pairs].reverse().map((p) => p.right), [pairs]);
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null);
   const [matched, setMatched] = useState<Record<string, string>>({});
@@ -612,8 +825,12 @@ const MatchingPairsLab: React.FC<{ pairs: Array<{ left: string; right: string }>
     if (!selectedLeft) return;
     const correct = pairs.find((p) => p.left === selectedLeft)?.right === rightText;
     if (correct) {
-      setMatched((prev) => ({ ...prev, [selectedLeft]: rightText }));
+      const nextMatched = { ...matched, [selectedLeft]: rightText };
+      setMatched(nextMatched);
       setWrongMsg('');
+      if (pairs.every((p) => nextMatched[p.left] === p.right)) {
+        onDone?.(true);
+      }
     } else {
       setWrongMsg('Not a match yet — try pairing again!');
     }
@@ -683,9 +900,17 @@ const MatchingPairsLab: React.FC<{ pairs: Array<{ left: string; right: string }>
 // =========================================================================
 // 5. DATA-DRIVEN DRAG-FILL BLANK
 // =========================================================================
-const DragFillLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['dragFill']> }> = ({ data }) => {
+const DragFillLab: React.FC<{
+  data: NonNullable<KinestheticActivitySpec['dragFill']>;
+  onDone?: (ok: boolean) => void;
+}> = ({ data, onDone }) => {
   const [chosen, setChosen] = useState<string | null>(null);
   const isRight = chosen === data.answer;
+
+  const pick = (tile: string) => {
+    setChosen(tile);
+    onDone?.(tile === data.answer);
+  };
 
   return (
     <div className="space-y-3">
@@ -696,7 +921,7 @@ const DragFillLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['dragFil
           onDrop={(e) => {
             e.preventDefault();
             const v = e.dataTransfer.getData('text/plain');
-            if (v) setChosen(v);
+            if (v) pick(v);
           }}
           className={`min-w-[84px] h-10 px-3 rounded-xl border-2 border-dashed flex items-center justify-center text-sm transition-all ${
             chosen === null
@@ -718,7 +943,7 @@ const DragFillLab: React.FC<{ data: NonNullable<KinestheticActivitySpec['dragFil
             type="button"
             draggable
             onDragStart={(e) => e.dataTransfer.setData('text/plain', tile)}
-            onClick={() => setChosen(tile)}
+            onClick={() => pick(tile)}
             className="px-4 py-2 rounded-xl bg-white border-2 border-[#D9C7F7] hover:border-[#7041C6] text-[#39245F] text-xs font-extrabold cursor-grab shadow-xs"
           >
             {tile}
@@ -746,56 +971,157 @@ const FRACTION_TILES = [
   { id: '1/8', num: 1, den: 8, label: '1/8', color: '#EC4899' },
 ];
 
-const FractionTilesLab: React.FC<{ initialTarget?: '1' | '3/4' | '1/2' }> = ({ initialTarget = '1' }) => {
-  const [target, setTarget] = useState<'1' | '3/4' | '1/2'>(initialTarget);
+function parseFractionString(raw?: string): { num: number; den: number; label: string } {
+  const s = String(raw || '1').trim();
+  const m = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (m) {
+    const num = Number(m[1]);
+    const den = Number(m[2]);
+    if (den > 0 && num > 0 && num <= den) return { num, den, label: `${num}/${den}` };
+  }
+  return { num: 1, den: 1, label: '1' };
+}
+
+function extractFractionFromText(text: string): string | null {
+  const m = text.match(/\b([1-9])\s*\/\s*(2|3|4|6|8)\b/);
+  if (m && Number(m[1]) <= Number(m[2])) {
+    return `${m[1]}/${m[2]}`;
+  }
+  if (/three[- ]?quarters?|three\s+out\s+of\s+four/i.test(text)) return '3/4';
+  if (/two[- ]?thirds?|two\s+out\s+of\s+three/i.test(text)) return '2/3';
+  if (/one[- ]?third|a\s+third/i.test(text)) return '1/3';
+  if (/one[- ]?quarter|a\s+quarter|one\s+out\s+of\s+four/i.test(text)) return '1/4';
+  if (/one[- ]?half|a\s+half|one\s+out\s+of\s+two/i.test(text)) return '1/2';
+  return null;
+}
+
+export function hasInteractiveKinestheticSpec(
+  spec: KinestheticActivitySpec | null | undefined,
+  topic: string,
+  subject = '',
+  steps: string[] = [],
+  vocabulary: Array<{ term: string; definition: string }> = [],
+  portionIndex = 0
+): boolean {
+  return Boolean(spec || buildStrictFallbackSpec(topic, subject, steps, vocabulary, portionIndex));
+}
+
+export function shouldHideMcqOptions(
+  spec: KinestheticActivitySpec | null | undefined,
+  topic: string,
+  subject = '',
+  steps: string[] = [],
+  vocabulary: Array<{ term: string; definition: string }> = [],
+  portionIndex = 0
+): boolean {
+  const eff = spec || buildStrictFallbackSpec(topic, subject, steps, vocabulary, portionIndex);
+  if (!eff) return false;
+  if (eff.hideMcqOptions) return true;
+  if (eff.kind === 'drag_drop_diagram' || eff.kind === 'comparison_sim') return true;
+  if (eff.kind === 'math_lab' && eff.mathLab?.labType === 'plant_label') return true;
+  return true;
+}
+
+const FractionTilesLab: React.FC<{ initialTarget?: string; onDone?: (ok: boolean) => void }> = ({
+  initialTarget = '1',
+  onDone,
+}) => {
+  const parsedTarget = useMemo(() => parseFractionString(initialTarget), [initialTarget]);
   const [placed, setPlaced] = useState<typeof FRACTION_TILES>([]);
-  const targetVal = target === '1' ? 1 : target === '3/4' ? 0.75 : 0.5;
+  const targetVal = parsedTarget.num / parsedTarget.den;
   const totalVal = placed.reduce((s, t) => s + t.num / t.den, 0);
   const isComplete = Math.abs(totalVal - targetVal) < 0.001;
   const isOver = totalVal > targetVal + 0.001;
 
+  const updatePlaced = (next: typeof FRACTION_TILES) => {
+    setPlaced(next);
+    const nextSum = next.reduce((s, t) => s + t.num / t.den, 0);
+    onDone?.(Math.abs(nextSum - targetVal) < 0.001);
+  };
+
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-1.5 text-xs">
-        {(['1', '3/4', '1/2'] as const).map((t) => (
-          <button key={t} type="button" onClick={() => { setTarget(t); setPlaced([]); }} className={`px-2.5 py-1 rounded-lg font-extrabold border ${target === t ? 'bg-[#7041C6] text-white border-[#7041C6]' : 'bg-white text-[#39245F] border-[#E2D6F8]'}`}>
-            Target: {t}
-          </button>
-        ))}
+      <div className="flex items-center justify-between text-xs font-extrabold text-[#39245F]">
+        <span>
+          Build exactly <span className="px-2 py-0.5 rounded-lg bg-[#7041C6] text-white">{parsedTarget.label}</span> of a whole bar:
+        </span>
+        <span className={isComplete ? 'text-emerald-700' : isOver ? 'text-rose-600' : 'text-[#64587A]'}>
+          Filled: {Math.round(totalVal * 100)}% / {Math.round(targetVal * 100)}%
+        </span>
       </div>
-      <div className="w-full h-11 rounded-xl bg-[#F3EEFC] border-2 border-[#39245F] overflow-hidden relative flex">
-        {target !== '1' && <div className="absolute top-0 bottom-0 border-r-4 border-dashed border-amber-500 z-10 pointer-events-none" style={{ left: `${targetVal * 100}%` }} />}
+      <div className="w-full h-12 rounded-xl bg-[#F3EEFC] border-2 border-[#39245F] overflow-hidden relative flex">
+        {targetVal < 0.999 && (
+          <div
+            className="absolute top-0 bottom-0 border-r-4 border-dashed border-amber-500 z-10 pointer-events-none"
+            style={{ left: `${targetVal * 100}%` }}
+          />
+        )}
         {placed.map((tile, idx) => (
-          <button key={idx} type="button" onClick={() => setPlaced((p) => p.filter((_, i) => i !== idx))} style={{ width: `${(tile.num / tile.den) * 100}%`, backgroundColor: tile.color }} className="h-full border-r-2 border-white text-white font-extrabold text-xs shrink-0">
+          <button
+            key={idx}
+            type="button"
+            onClick={() => updatePlaced(placed.filter((_, i) => i !== idx))}
+            title="Tap to remove"
+            style={{ width: `${(tile.num / tile.den) * 100}%`, backgroundColor: tile.color }}
+            className="h-full border-r-2 border-white text-white font-extrabold text-xs shrink-0 hover:opacity-85"
+          >
             {tile.label}
           </button>
         ))}
       </div>
       <div className="flex flex-wrap gap-2">
         {FRACTION_TILES.map((tile) => (
-          <button key={tile.id} type="button" onClick={() => setPlaced((p) => (totalVal < 1.25 ? [...p, tile] : p))} style={{ backgroundColor: tile.color }} className="px-3.5 py-2 rounded-xl text-white font-extrabold text-xs">
+          <button
+            key={tile.id}
+            type="button"
+            onClick={() => {
+              if (totalVal < 1.25) updatePlaced([...placed, tile]);
+            }}
+            style={{ backgroundColor: tile.color }}
+            className="px-3.5 py-2 rounded-xl text-white font-extrabold text-xs shadow-xs hover:scale-105 transition-transform"
+          >
             + {tile.label}
           </button>
         ))}
-        <button type="button" onClick={() => setPlaced([])} className="px-3 py-2 rounded-xl bg-white border border-[#E2D6F8] text-[#64587A] font-bold text-xs flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => updatePlaced([])}
+          className="px-3 py-2 rounded-xl bg-white border border-[#E2D6F8] text-[#64587A] font-bold text-xs flex items-center gap-1"
+        >
           <RotateCcw className="w-3.5 h-3.5" /> Clear
         </button>
       </div>
-      {isComplete && <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold">✓ Exact match for {target}!</div>}
-      {isOver && <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">Too big — tap a tile to remove it.</div>}
+      {isComplete && (
+        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold">
+          ✓ Exact match for {parsedTarget.label}!
+        </div>
+      )}
+      {isOver && (
+        <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+          Too big — tap a tile inside the bar to remove it.
+        </div>
+      )}
     </div>
   );
 };
 
-const ArrayBuilderLab: React.FC<{ initialTarget?: number }> = ({ initialTarget = 12 }) => {
+const ArrayBuilderLab: React.FC<{ initialTarget?: number; onDone?: (ok: boolean) => void }> = ({
+  initialTarget = 12,
+  onDone,
+}) => {
   const [rows, setRows] = useState(2);
   const [cols, setCols] = useState(3);
   const product = rows * cols;
+  const update = (r: number, c: number) => {
+    setRows(r);
+    setCols(c);
+    onDone?.(r * c === initialTarget);
+  };
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
       <div className="space-y-2.5 text-xs font-bold text-[#39245F]">
-        <div>Rows: <span className="text-[#7041C6] font-extrabold">{rows}</span><input type="range" min={1} max={8} value={rows} onChange={(e) => setRows(Number(e.target.value))} className="w-full accent-[#7041C6]" /></div>
-        <div>Columns: <span className="text-[#0EA5E9] font-extrabold">{cols}</span><input type="range" min={1} max={8} value={cols} onChange={(e) => setCols(Number(e.target.value))} className="w-full accent-[#0EA5E9]" /></div>
+        <div>Rows: <span className="text-[#7041C6] font-extrabold">{rows}</span><input type="range" min={1} max={8} value={rows} onChange={(e) => update(Number(e.target.value), cols)} className="w-full accent-[#7041C6]" /></div>
+        <div>Columns: <span className="text-[#0EA5E9] font-extrabold">{cols}</span><input type="range" min={1} max={8} value={cols} onChange={(e) => update(rows, Number(e.target.value))} className="w-full accent-[#0EA5E9]" /></div>
         <div className={`p-2.5 rounded-xl border-2 text-center font-extrabold ${product === initialTarget ? 'bg-emerald-50 border-emerald-400 text-emerald-800' : 'bg-[#FAF8FF] border-[#E2D6F8]'}`}>
           {rows} × {cols} = {product} {product === initialTarget ? '✓ Target Hit!' : `(Target: ${initialTarget})`}
         </div>
@@ -823,22 +1149,29 @@ const DENOMS = [
   { val: 1, label: '₹1', bg: '#94A3B8' },
 ];
 
-const VirtualMoneyLab: React.FC<{ initialTarget?: number }> = ({ initialTarget = 75 }) => {
+const VirtualMoneyLab: React.FC<{ initialTarget?: number; onDone?: (ok: boolean) => void }> = ({
+  initialTarget = 75,
+  onDone,
+}) => {
   const [tray, setTray] = useState<number[]>([]);
   const total = tray.reduce((s, v) => s + v, 0);
+  const update = (next: number[]) => {
+    setTray(next);
+    onDone?.(next.reduce((s, v) => s + v, 0) === initialTarget);
+  };
   return (
     <div className="space-y-3">
       <div className="text-xs font-bold text-[#39245F]">Target amount: <strong className="text-emerald-700">₹{initialTarget}</strong> · Current: <strong>₹{total}</strong></div>
       <div className="flex flex-wrap gap-2">
         {DENOMS.map((d) => (
-          <button key={d.val} type="button" onClick={() => setTray((p) => [...p, d.val])} style={{ backgroundColor: d.bg }} className={`px-3 py-1.5 text-white font-extrabold text-xs ${d.val <= 5 ? 'rounded-full w-10 h-10 flex items-center justify-center' : 'rounded-lg'}`}>
+          <button key={d.val} type="button" onClick={() => update([...tray, d.val])} style={{ backgroundColor: d.bg }} className={`px-3 py-1.5 text-white font-extrabold text-xs ${d.val <= 5 ? 'rounded-full w-10 h-10 flex items-center justify-center' : 'rounded-lg'}`}>
             {d.label}
           </button>
         ))}
       </div>
       <div className="flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-[#FAF8FF] border border-dashed border-[#C8B2F2] min-h-[44px]">
         {tray.map((v, i) => (
-          <button key={i} type="button" onClick={() => setTray((p) => p.filter((_, idx) => idx !== i))} className="px-2 py-0.5 rounded bg-white border text-[11px] font-bold">₹{v} ×</button>
+          <button key={i} type="button" onClick={() => update(tray.filter((_, idx) => idx !== i))} className="px-2 py-0.5 rounded bg-white border text-[11px] font-bold">₹{v} ×</button>
         ))}
       </div>
       {total === initialTarget && <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold">✓ Paid ₹{initialTarget} exactly!</div>}
@@ -846,53 +1179,48 @@ const VirtualMoneyLab: React.FC<{ initialTarget?: number }> = ({ initialTarget =
   );
 };
 
-const PLANT_TARGETS = [
-  { id: 'flower', label: 'Flower', x: 50, y: 24 },
-  { id: 'leaf', label: 'Leaf', x: 70, y: 42 },
-  { id: 'stem', label: 'Stem', x: 43, y: 50 },
-  { id: 'roots', label: 'Roots', x: 50, y: 80 },
-];
+const PlantLabelLab: React.FC<{ onDone?: (ok: boolean) => void }> = ({ onDone }) => (
+  <GenericDragDropDiagramLab
+    onComplete={onDone}
+    spec={{
+      diagram: {
+        archetype: 'layered_cross_section',
+        sceneTheme: 'plant_soil',
+        title: 'Plant Parts',
+        boundaryLabel: 'Soil Surface',
+        parts: [
+          { id: 'flower', label: 'Flower', zone: 'above' },
+          { id: 'leaf', label: 'Leaf', zone: 'above' },
+          { id: 'stem', label: 'Stem', zone: 'above' },
+          { id: 'roots', label: 'Roots', zone: 'below' },
+        ],
+        showPartLabels: false,
+      },
+      labels: [
+        { id: 'l_flower', text: 'Flower' },
+        { id: 'l_leaf', text: 'Leaf' },
+        { id: 'l_stem', text: 'Stem' },
+        { id: 'l_roots', text: 'Roots' },
+      ],
+      targets: [
+        { id: 't_flower', partId: 'flower', expectedLabelId: 'l_flower' },
+        { id: 't_leaf', partId: 'leaf', expectedLabelId: 'l_leaf' },
+        { id: 't_stem', partId: 'stem', expectedLabelId: 'l_stem' },
+        { id: 't_roots', partId: 'roots', expectedLabelId: 'l_roots' },
+      ],
+      hideMcqOptions: true,
+    }}
+  />
+);
 
-const PlantLabelLab: React.FC = () => {
-  const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
-  const [placed, setPlaced] = useState<Record<string, string>>({});
-  const plantIllust = ILLUSTRATIONS.find((i) => i.id === 'plant');
-  const artHref = plantIllust ? `data:image/svg+xml;utf8,${encodeURIComponent(plantIllust.svg)}` : '';
-  const allCorrect = PLANT_TARGETS.every((t) => placed[t.id] === t.id);
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
-        {PLANT_TARGETS.map((item) => (
-          <button key={item.id} type="button" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', item.id)} onClick={() => setSelectedLabel(selectedLabel === item.id ? null : item.id)} className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 ${selectedLabel === item.id ? 'bg-[#7041C6] text-white border-[#7041C6]' : 'bg-white text-[#39245F] border-[#D9C7F7]'}`}>
-            {item.label}
-          </button>
-        ))}
-      </div>
-      <div className="relative w-full max-w-[320px] mx-auto aspect-square rounded-2xl overflow-hidden border-2 border-[#E2D6F8] bg-white">
-        {artHref && <img src={artHref} alt="Plant parts" className="w-full h-full object-contain pointer-events-none" />}
-        {PLANT_TARGETS.map((t) => {
-          const cur = placed[t.id];
-          return (
-            <button key={t.id} type="button" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const l = e.dataTransfer.getData('text/plain'); if (l) { setPlaced((p) => ({ ...p, [t.id]: l })); setSelectedLabel(null); } }} onClick={() => { if (selectedLabel) { setPlaced((p) => ({ ...p, [t.id]: selectedLabel })); setSelectedLabel(null); } }} style={{ left: `${t.x}%`, top: `${t.y}%` }} className={`absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-full text-[11px] font-extrabold border-2 shadow ${cur ? (cur === t.id ? 'bg-emerald-600 text-white border-white' : 'bg-rose-500 text-white border-white') : 'bg-white text-[#7041C6] border-[#7041C6]'}`}>
-              {cur ? PLANT_TARGETS.find((x) => x.id === cur)?.label : '? Drop'}
-            </button>
-          );
-        })}
-      </div>
-      {allCorrect && <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold">✓ Every plant part placed correctly!</div>}
-    </div>
-  );
-};
-
-const AreaPerimeterLab: React.FC = () => {
+const AreaPerimeterLab: React.FC<{ onDone?: (ok: boolean) => void }> = ({ onDone }) => {
   const [len, setLen] = useState(6);
   const [wid, setWid] = useState(4);
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
       <div className="space-y-2.5 text-xs font-bold text-[#39245F]">
-        <div>Length: <strong className="text-[#7041C6]">{len} cm</strong><input type="range" min={1} max={10} value={len} onChange={(e) => setLen(Number(e.target.value))} className="w-full accent-[#7041C6]" /></div>
-        <div>Width: <strong className="text-[#0EA5E9]">{wid} cm</strong><input type="range" min={1} max={8} value={wid} onChange={(e) => setWid(Number(e.target.value))} className="w-full accent-[#0EA5E9]" /></div>
+        <div>Length: <strong className="text-[#7041C6]">{len} cm</strong><input type="range" min={1} max={10} value={len} onChange={(e) => { setLen(Number(e.target.value)); onDone?.(true); }} className="w-full accent-[#7041C6]" /></div>
+        <div>Width: <strong className="text-[#0EA5E9]">{wid} cm</strong><input type="range" min={1} max={8} value={wid} onChange={(e) => { setWid(Number(e.target.value)); onDone?.(true); }} className="w-full accent-[#0EA5E9]" /></div>
         <div className="grid grid-cols-2 gap-2 text-center">
           <div className="p-2 rounded-xl bg-purple-50 border border-purple-200">Area: <strong>{len * wid}</strong></div>
           <div className="p-2 rounded-xl bg-sky-50 border border-sky-200">Perimeter: <strong>{2 * (len + wid)}</strong></div>
@@ -907,8 +1235,9 @@ const AreaPerimeterLab: React.FC = () => {
   );
 };
 
-const NumberLineLab: React.FC = () => {
+const NumberLineLab: React.FC<{ onDone?: (ok: boolean) => void }> = ({ onDone }) => {
   const [pos, setPos] = useState(0);
+  const [hops, setHops] = useState(0);
   return (
     <div className="space-y-3">
       <div className="relative py-5 px-2">
@@ -918,16 +1247,23 @@ const NumberLineLab: React.FC = () => {
       </div>
       <div className="flex flex-wrap justify-center gap-2">
         {[-5, -1, 1, 5].map((s) => (
-          <button key={s} type="button" onClick={() => setPos((p) => Math.max(-10, Math.min(10, p + s)))} className={`px-3 py-1 rounded-xl text-xs font-extrabold text-white ${s < 0 ? 'bg-rose-500' : 'bg-emerald-600'}`}>{s > 0 ? `+${s}` : s}</button>
+          <button key={s} type="button" onClick={() => { setPos((p) => Math.max(-10, Math.min(10, p + s))); const nextH = hops + 1; setHops(nextH); if (nextH >= 2) onDone?.(true); }} className={`px-3 py-1 rounded-xl text-xs font-extrabold text-white ${s < 0 ? 'bg-rose-500' : 'bg-emerald-600'}`}>{s > 0 ? `+${s}` : s}</button>
         ))}
       </div>
     </div>
   );
 };
 
-const BalanceScaleLab: React.FC<{ initialTarget?: number }> = ({ initialTarget = 8 }) => {
+const BalanceScaleLab: React.FC<{ initialTarget?: number; onDone?: (ok: boolean) => void }> = ({
+  initialTarget = 8,
+  onDone,
+}) => {
   const [right, setRight] = useState(3);
   const angle = Math.max(-14, Math.min(14, (right - initialTarget) * 2.5));
+  const update = (next: number) => {
+    setRight(next);
+    onDone?.(next === initialTarget);
+  };
   return (
     <div className="space-y-3">
       <svg viewBox="0 0 360 120" className="w-full max-w-[340px] mx-auto h-auto">
@@ -941,26 +1277,27 @@ const BalanceScaleLab: React.FC<{ initialTarget?: number }> = ({ initialTarget =
         </g>
       </svg>
       <div className="flex flex-wrap justify-center gap-2">
-        {[1, 2, 5].map((w) => <button key={w} type="button" onClick={() => setRight((r) => Math.min(20, r + w))} className="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-extrabold">+ {w}</button>)}
-        <button type="button" onClick={() => setRight(0)} className="px-3 py-1.5 rounded-xl bg-white border border-[#E2D6F8] text-xs font-bold">Reset</button>
+        {[1, 2, 5].map((w) => <button key={w} type="button" onClick={() => update(Math.min(20, right + w))} className="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-extrabold">+ {w}</button>)}
+        <button type="button" onClick={() => update(0)} className="px-3 py-1.5 rounded-xl bg-white border border-[#E2D6F8] text-xs font-bold">Reset</button>
       </div>
     </div>
   );
 };
 
-const MathLabRenderer: React.FC<{ labType: KinestheticMathLabType; targetValue?: number; targetFraction?: '1' | '3/4' | '1/2' }> = ({
-  labType,
-  targetValue,
-  targetFraction,
-}) => {
+const MathLabRenderer: React.FC<{
+  labType: KinestheticMathLabType;
+  targetValue?: number;
+  targetFraction?: string;
+  onDone?: (ok: boolean) => void;
+}> = ({ labType, targetValue, targetFraction, onDone }) => {
   switch (labType) {
-    case 'fraction_tiles': return <FractionTilesLab initialTarget={targetFraction} />;
-    case 'array_builder': return <ArrayBuilderLab initialTarget={targetValue} />;
-    case 'virtual_money': return <VirtualMoneyLab initialTarget={targetValue} />;
-    case 'plant_label': return <PlantLabelLab />;
-    case 'area_perimeter': return <AreaPerimeterLab />;
-    case 'number_line': return <NumberLineLab />;
-    case 'balance_scale': return <BalanceScaleLab initialTarget={targetValue} />;
+    case 'fraction_tiles': return <FractionTilesLab initialTarget={targetFraction} onDone={onDone} />;
+    case 'array_builder': return <ArrayBuilderLab initialTarget={targetValue} onDone={onDone} />;
+    case 'virtual_money': return <VirtualMoneyLab initialTarget={targetValue} onDone={onDone} />;
+    case 'plant_label': return <PlantLabelLab onDone={onDone} />;
+    case 'area_perimeter': return <AreaPerimeterLab onDone={onDone} />;
+    case 'number_line': return <NumberLineLab onDone={onDone} />;
+    case 'balance_scale': return <BalanceScaleLab initialTarget={targetValue} onDone={onDone} />;
   }
 };
 
@@ -981,11 +1318,33 @@ export const KinestheticActivityWidget: React.FC<KinestheticActivityWidgetProps>
   onRegenerate,
   showRegenerate = false,
   portionIndex = 0,
+  onComplete,
 }) => {
-  const effectiveSpec = useMemo(
-    () => spec || buildStrictFallbackSpec(topic, subject, steps, vocabulary, portionIndex),
-    [spec, topic, subject, steps, vocabulary, portionIndex]
+  const [earned, setEarned] = useState(false);
+  const combinedTopic = `${topic} ${subject}`.toLowerCase();
+  const isMatterTopic = /\b(matter|solid|liquid|gas|particle|particles|atom|atoms|molecule|molecules|evaporat|condens|freeze|freezing|melt|melting|boil|boiling|steam|vapou?r)\b/i.test(
+    combinedTopic
   );
+
+  // Auto-heal legacy saved specs that picked liquid particles or plant_label for two-seed/depth comparisons
+  const effectiveSpec = useMemo(() => {
+    const isComparisonPrompt = /\btwo\s+seeds?\b|\bplanting\s+depth\b|\bshallow\b.*\bdeep\b|\bdeep\b.*\bshallow\b/i.test(combinedTopic);
+    if (spec && isComparisonPrompt) {
+      const wrongParticles =
+        spec.kind === 'simulation_slider' &&
+        Boolean(spec.simulationSlider?.states.some((s) => /^particles_(solid|liquid|gas)$/.test(s.visualKind)));
+      const wrongPlantLabel = spec.kind === 'math_lab' && spec.mathLab?.labType === 'plant_label';
+      if (wrongParticles || wrongPlantLabel) {
+        return buildStrictFallbackSpec(topic, subject, steps, vocabulary, portionIndex);
+      }
+    }
+    return spec || buildStrictFallbackSpec(topic, subject, steps, vocabulary, portionIndex);
+  }, [spec, topic, subject, steps, vocabulary, portionIndex, combinedTopic]);
+
+  const handleDone = (ok: boolean) => {
+    setEarned(ok);
+    onComplete?.(ok);
+  };
 
   if (loading && !effectiveSpec) {
     return (
@@ -1027,6 +1386,11 @@ export const KinestheticActivityWidget: React.FC<KinestheticActivityWidgetProps>
               <span className="px-2 py-0.5 rounded-full bg-white text-emerald-700 text-[10px] border border-emerald-200">
                 <Sparkles className="w-2.5 h-2.5 inline mr-0.5" /> {className}
               </span>
+              {earned && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold shadow-xs">
+                  ✓ +1 Point Earned!
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-emerald-800/85 font-semibold">
               {effectiveSpec.instruction || instructions}
@@ -1047,26 +1411,33 @@ export const KinestheticActivityWidget: React.FC<KinestheticActivityWidgetProps>
       </div>
 
       <div className="p-4">
+        {effectiveSpec.kind === 'comparison_sim' && effectiveSpec.comparisonSim && (
+          <ComparisonSimulatorLab spec={effectiveSpec.comparisonSim} onComplete={handleDone} />
+        )}
+        {effectiveSpec.kind === 'drag_drop_diagram' && effectiveSpec.dragDropDiagram && (
+          <GenericDragDropDiagramLab spec={effectiveSpec.dragDropDiagram} onComplete={handleDone} />
+        )}
         {effectiveSpec.kind === 'simulation_slider' && effectiveSpec.simulationSlider && (
-          <SimulationSliderLab sim={effectiveSpec.simulationSlider} />
+          <SimulationSliderLab sim={effectiveSpec.simulationSlider} isMatterTopic={isMatterTopic} onDone={handleDone} />
         )}
         {effectiveSpec.kind === 'sorting_bins' && effectiveSpec.sortingBins && (
-          <SortingBinsLab data={effectiveSpec.sortingBins} />
+          <SortingBinsLab data={effectiveSpec.sortingBins} onDone={handleDone} />
         )}
         {effectiveSpec.kind === 'sequence_steps' && effectiveSpec.sequenceSteps && (
-          <SequenceOrderLab steps={effectiveSpec.sequenceSteps.steps} />
+          <SequenceOrderLab steps={effectiveSpec.sequenceSteps.steps} onDone={handleDone} />
         )}
         {effectiveSpec.kind === 'match_pairs' && effectiveSpec.matchPairs && (
-          <MatchingPairsLab pairs={effectiveSpec.matchPairs.pairs} />
+          <MatchingPairsLab pairs={effectiveSpec.matchPairs.pairs} onDone={handleDone} />
         )}
         {effectiveSpec.kind === 'drag_fill' && effectiveSpec.dragFill && (
-          <DragFillLab data={effectiveSpec.dragFill} />
+          <DragFillLab data={effectiveSpec.dragFill} onDone={handleDone} />
         )}
         {effectiveSpec.kind === 'math_lab' && effectiveSpec.mathLab && (
           <MathLabRenderer
             labType={effectiveSpec.mathLab.labType}
             targetValue={effectiveSpec.mathLab.targetValue}
             targetFraction={effectiveSpec.mathLab.targetFraction}
+            onDone={handleDone}
           />
         )}
       </div>

@@ -68,6 +68,13 @@ router.post('/ai/rag/generate', authenticate, aiController.generateRagVarkConten
 router.post('/ai/learning-space/generate', authenticate, requireRole('admin', 'teacher'), aiController.generateLearningSpace);
 router.post('/ai/visual-diagram', authenticate, requireRole('admin', 'teacher'), aiController.generateVisualDiagram);
 router.post('/ai/kinesthetic-activity', authenticate, requireRole('admin', 'teacher'), aiController.generateKinestheticActivity);
+router.post('/ai/visual-card-deck', authenticate, requireRole('admin', 'teacher'), aiController.generateVisualCardDeck);
+router.post('/ai/visual-pair', authenticate, requireRole('admin', 'teacher'), aiController.generateVisualPair);
+router.post('/ai/audio/generate', authenticate, requireRole('admin', 'teacher'), aiController.generateAudioNarration);
+router.post('/ai/read-write-task', authenticate, requireRole('admin', 'teacher'), aiController.generateReadWriteTask);
+router.post('/ai/multimodal-assessment/generate', authenticate, requireRole('admin', 'teacher'), aiController.generateMultimodalAssessment);
+router.post('/ai/image/generate', authenticate, requireRole('admin', 'teacher'), aiController.generateTopicImage);
+router.post('/ai/image/choice-grid', authenticate, requireRole('admin', 'teacher'), aiController.generateChoiceImageGrid);
 router.post('/ai/evaluate-answer', authenticate, aiController.evaluateStudentAnswer);
 router.get('/ai/stats', authenticate, requireRole('admin'), aiController.getAiStats);
 

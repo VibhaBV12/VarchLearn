@@ -115,3 +115,50 @@ export function sanitizeSvgMarkup(raw: string | undefined | null): string | null
   svg = `<svg${attrs}>${svg.slice(openTagMatch[0].length)}`;
   return svg;
 }
+
+/**
+ * Strips <text> elements from an inline SVG that leak quiz answer options
+ * (e.g. writing "White Jasmine" / "Red Dahlia" underneath a picture-identification card).
+ * Preserves neutral single-letter badges ("A", "B", "C", "D") and short math numbers/symbols.
+ */
+export function stripSpoilerTextFromSvg(
+  svg: string,
+  options: string[] = [],
+  prompt = ''
+): string {
+  if (!svg || !options.length) return svg;
+  const asksToIdentifyPicture =
+    /\bwhich\s+(?:picture|image|diagram|illustration|photo|flower|shape|animal|plant|object|card|drawing|figure|one)\b/i.test(prompt);
+  if (!asksToIdentifyPicture) return svg;
+
+  // Build normalized phrase & distinctive word list from quiz options
+  const spoilerPhrases: string[] = [];
+  const spoilerTokens = new Set<string>();
+  const genericWords = new Set(['white', 'black', 'red', 'blue', 'yellow', 'green', 'pink', 'orange', 'purple', 'brown', 'with', 'from', 'that', 'this', 'have', 'shows', 'option', 'image', 'picture', 'diagram', 'flower', 'plant', 'only', 'both', 'none', 'more', 'less', 'part', 'step']);
+  for (const opt of options) {
+    const clean = String(opt || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean.length >= 4) spoilerPhrases.push(clean);
+    for (const w of clean.split(' ')) {
+      if (w.length >= 4 && !genericWords.has(w)) spoilerTokens.add(w);
+    }
+  }
+  if (!spoilerPhrases.length && !spoilerTokens.size) return svg;
+
+  return svg.replace(/<text\b[^>]*>([\s\S]*?)<\/text>/gi, (fullMatch, inner) => {
+    const plain = String(inner || '')
+      .replace(/<[^>]+>/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain || /^[a-d1-9]$/.test(plain)) return fullMatch;
+    if (spoilerPhrases.some((p) => plain === p || (p.length >= 5 && plain.includes(p)))) {
+      return '';
+    }
+    const words = plain.split(' ');
+    if (words.some((w) => spoilerTokens.has(w))) {
+      return '';
+    }
+    return fullMatch;
+  });
+}

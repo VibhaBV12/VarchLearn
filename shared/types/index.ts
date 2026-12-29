@@ -474,9 +474,16 @@ export interface StudentAssessmentProgress {
     {
       questionType?: string;
       correctCount: number;
+      wrongCount?: number;
+      unansweredCount?: number;
       totalCount: number;
+      expectedTimeSeconds?: number;
       timeTakenSeconds: number;
       scorePercent: number;
+      accuracyPercent?: number;
+      timeEfficiencyPercent?: number;
+      combinedScorePercent?: number;
+      timedOut?: boolean;
     }
   >;
   startedAt?: string;
@@ -604,6 +611,27 @@ export interface QuestionTelemetry {
   audioPlayed?: boolean;
   audioListenPercent?: number;
   replayCount?: number;
+  audioPausedCount?: number;
+  answeredBeforeAudioEnd?: boolean;
+  /** True when the student correctly completed the interactive kinesthetic activity for this question. */
+  kinestheticCompleted?: boolean;
+  /** True when an interactive kinesthetic activity replaced A/B/C/D options so skipped tasks count as wrong. */
+  kinestheticAttempted?: boolean;
+  kinestheticErrors?: number;
+  kinestheticHintUsed?: boolean;
+  firstTryCorrect?: boolean;
+  /** Multimodal engine extensions (all optional for full backward compatibility). */
+  taskKind?: AssessmentTaskKind;
+  crossModalPair?: CrossModalPair;
+  gridSize?: 4 | 8 | 12;
+  peekDurationSec?: number;
+  shuffleCompleted?: boolean;
+  selectedCardId?: string;
+  selectedOptionId?: string;
+  readingTimeSec?: number;
+  writtenWordCount?: number;
+  writtenAnswer?: string;
+  rubricScore?: number;
 }
 
 export interface ModalityDiagnosticItem {
@@ -611,7 +639,13 @@ export interface ModalityDiagnosticItem {
   scorePercent: number;
   correctCount: number;
   wrongCount: number;
+  unansweredCount?: number;
   totalCount: number;
+  accuracyPercent?: number;
+  expectedTimeSec?: number;
+  actualTimeSec?: number;
+  timeEfficiencyPercent?: number;
+  combinedScorePercent?: number;
   avgTimeSec: number;
   rushedCount: number;
   audioPlayedRatio?: number;
@@ -627,10 +661,197 @@ export interface VarkDiagnosticReport {
   totalQuestions: number;
   totalCorrect: number;
   totalWrong: number;
+  totalUnanswered?: number;
+  expectedTimeSeconds?: number;
+  actualTimeSeconds?: number;
+  timedOut?: boolean;
   subject?: string;
   modalities: Record<ModalityKey, ModalityDiagnosticItem>;
   attentionAlerts: string[];
   actionPlan: string[];
+  crossModal?: CrossModalCorrelationReport;
+}
+
+// =========================================================================
+// Multimodal VARK Assessment Engines (Card-Jumble, Audio->Visual, R/W, Corr)
+// =========================================================================
+
+export type AssessmentTaskKind =
+  | 'visual_diagram_mcq'
+  | 'visual_card_jumble'
+  | 'visual_spot_correct'
+  | 'audio_mcq'
+  | 'audio_to_visual_match'
+  | 'read_write_mcq'
+  | 'read_write_cloze'
+  | 'read_write_sequence'
+  | 'read_write_short_answer'
+  | 'kinesthetic_interactive';
+
+export type CrossModalPair =
+  | 'auditory->visual'
+  | 'visual->recall'
+  | 'read->write'
+  | 'kinesthetic->apply';
+
+export interface VisualCardItem {
+  id: string;
+  label: string;
+  shortHint?: string;
+  svgMarkup?: string;
+  imageUrl?: string;
+  distractorGroup?: string;
+}
+
+export interface VisualCardJumbleSpec {
+  level: 1 | 2 | 3;
+  gridSize: 4 | 8 | 12;
+  peekDurationSec: number;
+  showLabelsDuringRecall: boolean;
+  targetCardId: string;
+  cards: VisualCardItem[];
+  prompt: string;
+  explanation: string;
+  /** Optional decks for teacher preview switching between 4 / 8 / 12 cards. */
+  topicPool?: VisualCardItem[];
+}
+
+export interface VisualDiagramOption {
+  id: string;
+  label: string;
+  svgMarkup?: string;
+  imageUrl?: string;
+  altText: string;
+  /** Teacher-only audit note describing the single factual change on a distractor. */
+  factualMutation?: string;
+}
+
+export interface VisualPairChoiceSpec {
+  prompt: string;
+  options: VisualDiagramOption[];
+  correctOptionId: string;
+  explanation: string;
+}
+
+export interface GeneratedAudioMeta {
+  audioUrl?: string;
+  provider: 'groq_orpheus' | 'openai_tts' | 'browser_tts_fallback';
+  model: string;
+  voice: string;
+  durationSec: number;
+  byteSize: number;
+  sha256: string;
+  cached: boolean;
+  fallbackReason?: string;
+}
+
+export interface AudioAssessmentSpec {
+  mode: 'audio_mcq' | 'audio_to_visual_match';
+  title: string;
+  narrationScript?: string;
+  hideTranscriptDuringTest: boolean;
+  audioMeta?: GeneratedAudioMeta;
+  minListenPercentForFullCredit?: number;
+  visualMatch?: VisualPairChoiceSpec;
+}
+
+export interface ReadWriteTaskSpec {
+  mode: 'mcq' | 'cloze' | 'sequence' | 'short_answer';
+  title?: string;
+  passage: string;
+  vocabularyTerms?: Array<{ term: string; definition: string }>;
+  cloze?: {
+    textBefore: string;
+    textAfter: string;
+    answer: string;
+    pool: string[];
+  };
+  sequence?: {
+    prompt: string;
+    orderedSentences: string[];
+  };
+  shortAnswer?: {
+    prompt: string;
+    referenceAnswer: string;
+    rubricCriteria: string[];
+    maxPoints: number;
+    minWords: number;
+  };
+}
+
+export interface CrossModalDifferentialFinding {
+  code:
+    | 'STRONG_AUDIO_TRANSFER'
+    | 'AUDIO_OK_VISUAL_DECODING_GAP'
+    | 'SKIPPED_AUDIO_ATTENTION'
+    | 'GENUINE_AUDITORY_NEED'
+    | 'VISUAL_WORKING_MEMORY_LIMIT'
+    | 'RECOGNITION_STRONGER_THAN_RECALL'
+    | 'TRIAL_AND_ERROR_HANDS_ON'
+    | 'BALANCED_MULTIMODAL';
+  severity: 'strength' | 'watch' | 'priority';
+  headline: string;
+  detail: string;
+  practiceAction: string;
+}
+
+export interface CohortCorrelationMatrix {
+  sampleSize: number;
+  insufficientSample: boolean;
+  minRequiredSample: number;
+  dimensions: Array<'visual' | 'auditory' | 'read_write' | 'kinesthetic' | 'audio_to_visual'>;
+  /** Symmetric Pearson r matrix (-1..1). null when variance is 0 or insufficientSample. */
+  matrix: Array<Array<number | null>>;
+  strongestPair?: {
+    a: string;
+    b: string;
+    r: number;
+    interpretation: string;
+  } | null;
+  takeaway: string;
+}
+
+export interface CrossModalCorrelationReport {
+  directScores: {
+    visualDiagramPercent: number | null;
+    visualMemoryPercent: number | null;
+    auditoryMcqPercent: number | null;
+    readMcqPercent: number | null;
+    readClozeSeqPercent: number | null;
+    writeRubricPercent: number | null;
+    kinestheticLabPercent: number | null;
+  };
+  transferBridges: {
+    audioToVisual: {
+      scorePercent: number | null;
+      correctCount: number;
+      totalCount: number;
+      interpretation: string;
+    };
+    visualMemoryCurve: {
+      level4: { correct: number; total: number; accuracyPercent: number | null };
+      level8: { correct: number; total: number; accuracyPercent: number | null };
+      level12: { correct: number; total: number; accuracyPercent: number | null };
+      loadThreshold: 4 | 8 | 12 | null;
+    };
+    recognitionVsProduction: {
+      readMcqPercent: number | null;
+      writeScorePercent: number | null;
+      gap: number | null;
+    };
+    handsOnMastery: {
+      completionPercent: number | null;
+      firstTryPercent: number | null;
+      avgErrors: number;
+      totalCount: number;
+    };
+  };
+  differentialFindings: CrossModalDifferentialFinding[];
+  adaptiveNextLevels: {
+    visualCardGrid: 4 | 8 | 12;
+    recommendedPrimaryMode: ModalityKey | null;
+    practiceFocus: ModalityKey[];
+  };
 }
 
 // =========================================================================
@@ -701,15 +922,6 @@ export interface QuestionVisualDiagram {
 // Topic-Specific Interactive Kinesthetic Activity Contract
 // =========================================================================
 
-export type KinestheticSimulationVisualKind =
-  | 'particles_solid'
-  | 'particles_liquid'
-  | 'particles_gas'
-  | 'thermometer'
-  | 'bar'
-  | 'plant_growth'
-  | 'circuit';
-
 export type KinestheticMathLabType =
   | 'fraction_tiles'
   | 'array_builder'
@@ -719,6 +931,86 @@ export type KinestheticMathLabType =
   | 'balance_scale'
   | 'plant_label';
 
+export type KinestheticSimulationVisualKind =
+  | 'particles_solid'
+  | 'particles_liquid'
+  | 'particles_gas'
+  | 'thermometer'
+  | 'bar'
+  | 'plant_growth'
+  | 'circuit'
+  | 'depth_scale'
+  | 'growth_bar'
+  | 'level_gauge'
+  | 'temperature_gauge';
+
+export type SemanticDiagramArchetype =
+  | 'layered_cross_section'
+  | 'callout_identify'
+  | 'dual_comparison'
+  | 'process_cycle';
+
+export type SemanticDiagramSceneTheme =
+  | 'plant_soil'
+  | 'seed_depth'
+  | 'earth_layers'
+  | 'water_cycle'
+  | 'circuit_board'
+  | 'generic_labeled';
+
+export interface SemanticDiagramPart {
+  id: string;
+  label: string;
+  zone: 'above' | 'boundary' | 'below';
+  role?: string;
+  calloutLetter?: string;
+}
+
+export interface SemanticDiagramSpec {
+  archetype: SemanticDiagramArchetype;
+  sceneTheme: SemanticDiagramSceneTheme;
+  title?: string;
+  caption?: string;
+  boundaryLabel?: string;
+  /** Renders an intentional misconception faithfully (e.g., roots drawn above soil for T/F). */
+  anomaly?: {
+    partId: string;
+    placement: 'above_boundary' | 'below_boundary' | 'reversed_flow';
+    description?: string;
+  };
+  parts: SemanticDiagramPart[];
+  /** MUST be false on callout_identify and drag_drop_diagram before submission. */
+  showPartLabels: boolean;
+}
+
+export interface ComparisonSimSpec {
+  variableLabel: string;
+  unit: string;
+  min: number;
+  max: number;
+  outcomeLabel: string;
+  outcomeUnit: string;
+  visualScene: 'seed_depth' | 'plant_sunlight' | 'bar_compare' | 'ramp_speed' | 'thermal_compare';
+  entityA: { id: 'A'; label: string; initialValue: number; locked?: boolean };
+  entityB: { id: 'B'; label: string; initialValue: number; locked?: boolean };
+  outcomeCurve: {
+    optimalValue: number;
+    maxOutcome: number;
+    minOutcome: number;
+    spread: number;
+  };
+  question: string;
+  correctEntityId: 'A' | 'B' | 'equal';
+  explanation: string;
+}
+
+export interface DragDropDiagramSpec {
+  diagram: SemanticDiagramSpec;
+  labels: Array<{ id: string; text: string }>;
+  targets: Array<{ id: string; partId: string; expectedLabelId: string }>;
+  hideMcqOptions: true;
+}
+
 export interface KinestheticActivitySpec {
   kind:
     | 'sorting_bins'
@@ -726,9 +1018,12 @@ export interface KinestheticActivitySpec {
     | 'match_pairs'
     | 'drag_fill'
     | 'simulation_slider'
+    | 'comparison_sim'
+    | 'drag_drop_diagram'
     | 'math_lab';
   title: string;
   instruction: string;
+  hideMcqOptions?: boolean;
   sortingBins?: {
     bins: Array<{ id: string; label: string }>;
     items: Array<{ id: string; label: string; binId: string }>;
@@ -758,9 +1053,22 @@ export interface KinestheticActivitySpec {
       description: string;
     }>;
   };
+  comparisonSim?: ComparisonSimSpec;
+  dragDropDiagram?: DragDropDiagramSpec;
   mathLab?: {
     labType: KinestheticMathLabType;
     targetValue?: number;
-    targetFraction?: '1' | '3/4' | '1/2';
+    targetFraction?: string;
   };
+}
+
+export interface UnifiedActivitySpec {
+  learningObjective: string;
+  questionPrompt: string;
+  activityKind: KinestheticActivitySpec['kind'];
+  diagramSpec?: SemanticDiagramSpec;
+  interactionSpec: KinestheticActivitySpec;
+  studentInstructions: string;
+  hideMcqOptions: boolean;
+  expectedAnswer: string;
 }

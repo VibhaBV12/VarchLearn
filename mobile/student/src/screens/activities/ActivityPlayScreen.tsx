@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MODALITY_META, VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import { calculateExpectedTimeSeconds, formatCountdownMMSS } from '../../../../../shared/utils/performanceScoring';
 import { useStudentData } from '../../context/StudentDataContext';
 import { MascotAvatar } from '../../components/MascotAvatar';
 import { QuestionSetRunner } from '../../components/games/QuestionSetRunner';
@@ -20,7 +21,18 @@ export const ActivityPlayScreen: React.FC<Props> = ({ route, navigation }) => {
   const { completeNode } = useStudentData();
   const meta = MODALITY_META[activity.modality];
 
+  const totalQuestions = Math.max(1, activity.questions?.length || 1);
+  const expectedTimeSec = useMemo(
+    () => calculateExpectedTimeSeconds(totalQuestions, activity.estimatedMinutes),
+    [totalQuestions, activity.estimatedMinutes]
+  );
+  const [remainingSeconds, setRemainingSeconds] = useState(expectedTimeSec);
+  const startTimeRef = useRef<number>(Date.now());
+  const finishedRef = useRef<boolean>(false);
+
   const handleComplete = async (correctCount: number, totalCount: number) => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
     const earnedStars = activity.starReward;
     if (pathNodeId) {
       await completeNode(pathNodeId, earnedStars);
@@ -28,11 +40,30 @@ export const ActivityPlayScreen: React.FC<Props> = ({ route, navigation }) => {
     navigation.replace('ActivityComplete', {
       activity,
       correctCount,
-      totalCount,
+      totalCount: Math.max(totalCount, activity.questions?.length || totalCount),
       earnedStars,
       pathNodeId,
     });
   };
+
+  useEffect(() => {
+    startTimeRef.current = Date.now();
+    finishedRef.current = false;
+    setRemainingSeconds(expectedTimeSec);
+  }, [activity.id, expectedTimeSec]);
+
+  useEffect(() => {
+    if (finishedRef.current) return;
+    if (remainingSeconds <= 0) {
+      handleComplete(0, totalQuestions);
+      return;
+    }
+    const timer = setInterval(() => {
+      setRemainingSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remainingSeconds]);
 
   const renderInteractive = () => {
     if (activity.customization?.activitySpec) {
@@ -62,7 +93,27 @@ export const ActivityPlayScreen: React.FC<Props> = ({ route, navigation }) => {
         <Text style={styles.headerTitle} numberOfLines={1}>
           {activity.name}
         </Text>
-        <MascotAvatar mascotId={meta.mascotId} expression="curious" size={44} />
+        <View
+          style={[
+            styles.timerBadge,
+            remainingSeconds <= 30 && styles.timerBadgeUrgent,
+          ]}
+        >
+          <Ionicons
+            name="time-outline"
+            size={14}
+            color={remainingSeconds <= 30 ? '#B91C1C' : VARCHLEARN_COLORS.primary}
+          />
+          <Text
+            style={[
+              styles.timerText,
+              remainingSeconds <= 30 && { color: '#B91C1C' },
+            ]}
+          >
+            {formatCountdownMMSS(remainingSeconds)}
+          </Text>
+        </View>
+        <MascotAvatar mascotId={meta.mascotId} expression="curious" size={40} />
       </View>
 
       {renderInteractive()}
@@ -93,5 +144,25 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: VARCHLEARN_COLORS.darkPurple,
     textAlign: 'center',
+  },
+  timerBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: VARCHLEARN_COLORS.borderLavender,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  timerBadgeUrgent: {
+    backgroundColor: '#FEE2E2',
+    borderColor: '#FCA5A5',
+  },
+  timerText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: VARCHLEARN_COLORS.primary,
   },
 });

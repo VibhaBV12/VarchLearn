@@ -6,6 +6,11 @@ import { useAuth } from '../../context/AuthContext';
 import { sortAssessmentByVarkOrder, studentDataService } from '../../services/studentDataService';
 import { StudentAssessmentProgress } from '../../../../../shared/types';
 import { MODALITY_META, VARCHLEARN_COLORS } from '../../../../../shared/constants/theme';
+import {
+  calculateCombinedModalityPerformance,
+  calculateExpectedTimeSeconds,
+  formatCountdownMMSS,
+} from '../../../../../shared/utils/performanceScoring';
 import { MascotAvatar } from '../../components/MascotAvatar';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { VisualGameRouter } from '../../components/games/VisualGames';
@@ -26,6 +31,8 @@ export const AssessmentPlayScreen: React.FC<Props> = ({ route, navigation }) => 
   const [progress, setProgress] = useState<StudentAssessmentProgress | null>(null);
   const [transitionSectionIndex, setTransitionSectionIndex] = useState<number | null>(null);
   const startTimeRef = useRef<number>(Date.now());
+  const autoDoneRef = useRef<boolean>(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(60);
 
   useEffect(() => {
     if (!student) return;
@@ -56,6 +63,36 @@ export const AssessmentPlayScreen: React.FC<Props> = ({ route, navigation }) => 
   const totalSections = orderedAssessment.activities.length;
   const currentIndex = Math.min(progress.currentActivityIndex, totalSections - 1);
   const currentCfg = orderedAssessment.activities[currentIndex];
+  const sectionQuestionCount = Math.max(1, currentCfg?.activity?.questions?.length || 1);
+  const sectionExpectedSec = useMemo(
+    () => calculateExpectedTimeSeconds(sectionQuestionCount, currentCfg?.activity?.estimatedMinutes),
+    [sectionQuestionCount, currentCfg?.activity?.estimatedMinutes]
+  );
+
+  useEffect(() => {
+    if (!progress || transitionSectionIndex !== null || !currentCfg) return;
+    autoDoneRef.current = false;
+    startTimeRef.current = Date.now();
+    setRemainingSeconds(sectionExpectedSec);
+  }, [currentCfg?.activityId, sectionExpectedSec, transitionSectionIndex, Boolean(progress)]);
+
+  useEffect(() => {
+    if (!progress || transitionSectionIndex !== null || !currentCfg) return;
+    if (remainingSeconds <= 0) {
+      if (!autoDoneRef.current) {
+        autoDoneRef.current = true;
+        handleActivityDone(0, sectionQuestionCount, true);
+      }
+      return;
+    }
+    const timer = setInterval(() => {
+      setRemainingSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remainingSeconds, transitionSectionIndex, Boolean(progress)]);
+
+  if (!progress) return null;
   if (!currentCfg) return null;
 
   const meta = MODALITY_META[currentCfg.activity.modality];
@@ -66,9 +103,19 @@ export const AssessmentPlayScreen: React.FC<Props> = ({ route, navigation }) => 
     navigation.replace('AssessmentProgress', { assessment: orderedAssessment });
   };
 
-  const handleActivityDone = async (correctCount: number, totalCount: number) => {
+  const handleActivityDone = async (correctCount: number, totalCount: number, timedOut = false) => {
     const elapsedSec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-    const scorePercent = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
+    const safeTotal = Math.max(totalCount, sectionQuestionCount);
+    const unansweredCount = timedOut ? Math.max(0, safeTotal - correctCount) : 0;
+    const wrongCount = Math.max(0, safeTotal - correctCount - unansweredCount);
+    const perf = calculateCombinedModalityPerformance({
+      correctCount,
+      wrongCount,
+      unansweredCount,
+      totalCount: safeTotal,
+      expectedTimeSec: sectionExpectedSec,
+      actualTimeSec: elapsedSec,
+    });
 
     const updated: StudentAssessmentProgress = {
       ...progress,
@@ -79,10 +126,17 @@ export const AssessmentPlayScreen: React.FC<Props> = ({ route, navigation }) => 
         ...progress.activityResults,
         [currentCfg.activityId]: {
           questionType: 'knowledge',
-          correctCount,
-          totalCount,
-          timeTakenSeconds: elapsedSec,
-          scorePercent,
+          correctCount: perf.correctCount,
+          wrongCount: perf.wrongCount,
+          unansweredCount: perf.unansweredCount,
+          totalCount: perf.totalCount,
+          expectedTimeSeconds: perf.expectedTimeSec,
+          timeTakenSeconds: perf.actualTimeSec,
+          accuracyPercent: perf.accuracyPercent,
+          timeEfficiencyPercent: perf.timeEfficiencyPercent,
+          combinedScorePercent: perf.combinedScorePercent,
+          scorePercent: perf.combinedScorePercent,
+          timedOut,
         },
       },
     };
@@ -157,6 +211,16 @@ export const AssessmentPlayScreen: React.FC<Props> = ({ route, navigation }) => 
         <Text style={styles.stepText}>
           Section {currentIndex + 1} of {totalSections}
         </Text>
+        <View style={[styles.timerPill, remainingSeconds <= 30 && styles.timerPillUrgent]}>
+          <Ionicons
+            name="time-outline"
+            size={14}
+            color={remainingSeconds <= 30 ? '#B91C1C' : VARCHLEARN_COLORS.primary}
+          />
+          <Text style={[styles.timerPillText, remainingSeconds <= 30 && { color: '#B91C1C' }]}>
+            {formatCountdownMMSS(remainingSeconds)}
+          </Text>
+        </View>
         <View style={[styles.modBadge, { backgroundColor: meta.bgColor }]}>
           <Text style={[styles.modText, { color: meta.color }]}>{meta.studentName}</Text>
         </View>
@@ -197,6 +261,26 @@ const styles = StyleSheet.create({
   },
   pauseText: { fontWeight: '700', color: VARCHLEARN_COLORS.primary, fontSize: 13 },
   stepText: { fontWeight: '800', color: VARCHLEARN_COLORS.darkPurple },
+  timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: VARCHLEARN_COLORS.borderLavender,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  timerPillUrgent: {
+    backgroundColor: '#FEE2E2',
+    borderColor: '#FCA5A5',
+  },
+  timerPillText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: VARCHLEARN_COLORS.primary,
+  },
   modBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 },
   modText: { fontSize: 11.5, fontWeight: '800' },
   track: {

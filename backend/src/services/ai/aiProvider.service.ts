@@ -135,33 +135,51 @@ export class AiProviderService {
     let lastError: Error | null = null;
     let parsed: T | undefined;
 
-    await CircuitBreaker.getInstance().execute(async () => {
+    // Dynamically keep (estimated prompt tokens + max_completion_tokens) safely under Groq's 8k TPM
+    // ceiling so a single request is never rejected with 429 even when the bucket is full.
+    const estPromptTokens = Math.ceil(prompt.length / 3.5) + 160;
+    const requestedMax = config.maxOutputTokens ?? 6000;
+    const tpmSafeCeiling = Math.max(1200, 7600 - estPromptTokens);
+    const effectiveMaxTokens = requestedMax + estPromptTokens > 7600 ? tpmSafeCeiling : requestedMax;
+    let activeModel = model;
+    let useJsonObjectFormat = true;
+    let sendReasoningEffort = /^openai\/gpt-oss/i.test(model);
+
+    try {
+      await CircuitBreaker.getInstance().execute(async () => {
 
     for (let attempt = 1; attempt <= maxAttempts && parsed === undefined; attempt++) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       try {
+        const requestBody: Record<string, any> = {
+          model: activeModel,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are an award-winning children\'s educator and assessment designer. Return ONLY a single raw valid JSON object matching the requested schema, with no prose and no markdown fences.',
+            },
+            { role: 'user', content: prompt },
+          ],
+          // Retries get a little more variety so a bad sample is not repeated.
+          temperature: (config.temperature ?? 0.4) + (attempt - 1) * 0.1,
+          max_completion_tokens: effectiveMaxTokens,
+        };
+        if (useJsonObjectFormat) {
+          requestBody.response_format = { type: 'json_object' };
+        }
+        if (sendReasoningEffort && /^openai\/gpt-oss/i.test(activeModel)) {
+          requestBody.reasoning_effort = 'low';
+        }
+
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${ENV.groqApiKey}`,
           },
-          body: JSON.stringify({
-            model,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are an award-winning children\'s educator and assessment designer. Return ONLY a single raw valid JSON object matching the requested schema, with no prose and no markdown fences.',
-              },
-              { role: 'user', content: prompt },
-            ],
-            response_format: { type: 'json_object' },
-            // Retries get a little more variety so a bad sample is not repeated.
-            temperature: (config.temperature ?? 0.4) + (attempt - 1) * 0.1,
-            max_completion_tokens: config.maxOutputTokens ?? 6000,
-          }),
+          body: JSON.stringify(requestBody),
           signal: controller.signal,
         });
 
@@ -196,18 +214,35 @@ export class AiProviderService {
 
         if (response.status === 429) {
           const retryAfter = Number(response.headers.get('retry-after'));
-          const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 20000) : 5000 * attempt;
+          const remTok = response.headers.get('x-ratelimit-remaining-tokens');
+          const remReq = response.headers.get('x-ratelimit-remaining-requests');
+          const errBody = await response.text().catch(() => '');
+          const isTpdExhausted = /tokens per day|TPD/i.test(errBody);
+          const isRequestTooLarge = /request too large/i.test(errBody) && Number(remTok) >= 7500;
+          const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 15000) : 5000 * attempt;
           AiProviderService.logDiagnostic({
             stage: 'rate_limit',
             hostname: 'api.groq.com',
-            model,
+            model: activeModel,
             attempt,
             maxAttempts,
             statusCode: 429,
-            errorCode: 'RATE_LIMIT_EXCEEDED',
-            errorMessage: `Rate limit hit (429); waiting ${waitMs}ms before attempt ${attempt + 1}.`,
+            errorCode: isTpdExhausted ? 'TPD_EXHAUSTED' : 'RATE_LIMIT_EXCEEDED',
+            errorMessage: `Rate limit hit (429, remTokens=${remTok ?? '?'}, remReqs=${remReq ?? '?'}, maxTok=${effectiveMaxTokens}, estPrompt=${estPromptTokens}): ${errBody.slice(0, 180)}`,
           });
+          // Automatic failover when primary model hits its daily TPD quota (each model has its own 200k TPD bucket!)
+          if (isTpdExhausted && activeModel === 'openai/gpt-oss-120b' && attempt < maxAttempts) {
+            console.warn('[Groq AI] openai/gpt-oss-120b daily TPD exhausted; failing over to openai/gpt-oss-20b.');
+            activeModel = 'openai/gpt-oss-20b';
+            continue;
+          }
           lastError = new AppError('Groq API rate limit exceeded. Please wait a moment and try again.', 429);
+          if (isRequestTooLarge) {
+            throw new AppError(
+              'Prompt + output exceeded Groq free-tier 8,000 TPM limit. Pick a shorter chapter/topic or try again.',
+              429
+            );
+          }
           if (attempt < maxAttempts) {
             await new Promise((res) => setTimeout(res, waitMs));
             continue;
@@ -237,16 +272,32 @@ export class AiProviderService {
 
         if (!response.ok) {
           const errBody = await response.text().catch(() => '');
+          const isJsonValidateFailed =
+            response.status === 400 && /json_validate_failed|failed to validate json|failed to generate json/i.test(errBody);
+          const isReasoningParamError =
+            response.status === 400 && /reasoning_effort/i.test(errBody) && sendReasoningEffort;
+
           AiProviderService.logDiagnostic({
-            stage: 'unknown',
+            stage: isJsonValidateFailed ? 'response_parsing' : 'unknown',
             hostname: 'api.groq.com',
-            model,
+            model: activeModel,
             attempt,
             maxAttempts,
             statusCode: response.status,
-            errorCode: `HTTP_${response.status}`,
-            errorMessage: `Groq returned unexpected HTTP error: ${errBody.slice(0, 150) || response.statusText}`,
+            errorCode: isJsonValidateFailed ? 'JSON_VALIDATE_FAILED' : `HTTP_${response.status}`,
+            errorMessage: `Groq returned HTTP ${response.status}: ${errBody.slice(0, 180) || response.statusText}`,
           });
+
+          if (isReasoningParamError && attempt < maxAttempts) {
+            sendReasoningEffort = false;
+            continue;
+          }
+          if (isJsonValidateFailed && attempt < maxAttempts) {
+            // Retry without strict json_object validator; extractJson() cleanly strips fences/prose.
+            useJsonObjectFormat = false;
+            lastError = new AppError('Groq JSON validation failed; retrying in flexible JSON mode.', 502);
+            continue;
+          }
           throw new AppError(`Groq API error (${response.status}): ${errBody.slice(0, 220) || response.statusText}`, 502);
         }
 
@@ -360,8 +411,17 @@ export class AiProviderService {
       throw lastError || new AppError('Failed to obtain response from Groq API.', 502);
     }
     });
+    } catch (cbErr: any) {
+      if (cbErr instanceof Error && cbErr.message.includes('CIRCUIT_BREAKER_OPEN')) {
+        throw new AppError(
+          'Groq AI is temporarily cooling down after hitting rate limits. Please wait ~30 seconds and try again.',
+          503
+        );
+      }
+      throw cbErr;
+    }
 
-    return { data: parsed!, isCached: false, model };
+    return { data: parsed!, isCached: false, model: activeModel };
   }
 
   /**

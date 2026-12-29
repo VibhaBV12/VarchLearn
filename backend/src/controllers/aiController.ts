@@ -20,6 +20,12 @@ import {
   VisualDiagramGeneratorService,
   KinestheticActivityGeneratorService,
 } from '../services/ai';
+import { AudioGenerationService } from '../services/audio/audioGeneration.service';
+import { VisualCardDeckService } from '../services/visual/visualCardDeck.service';
+import { VisualPairGeneratorService } from '../services/visual/visualPairGenerator.service';
+import { ReadWriteTaskGeneratorService } from '../services/readWrite/readWriteTaskGenerator.service';
+import { MultimodalAssessmentOrchestrator } from '../services/multimodal/multimodalOrchestrator.service';
+import { UniversalImageEngineService } from '../services/visual/universalImageEngine.service';
 import { mapDbActivity } from '../utils/mappers';
 import { ActivityCategory, DifficultyLevel, ModalityKey } from '../../../shared/types';
 
@@ -741,14 +747,45 @@ export const aiController = {
         excerpt = `Subject: ${subject}\nGrade: ${className}\nChapter: ${chapterLabel}\nTopic: ${topic}`;
       }
 
-      // Extract concept map so we can run standard VARK modality + assessment generators cleanly
-      const conceptRes = await ConceptExtractionService.extractConcepts({
-        className,
-        subject,
-        chapter: chapterLabel,
-        topic,
-        excerpt,
-      });
+      // Reuse RAG's grounded output as the concept map when sufficient (saves a full ~3k-token Groq call!)
+      let conceptMap: any = null;
+      if (modalities && conceptExplanation) {
+        const vocabTerms = Array.isArray(modalities?.readWrite?.vocabulary)
+          ? modalities.readWrite.vocabulary
+          : [];
+        conceptMap = {
+          topicTitle: conceptTitle || topic,
+          gradeLevel: className,
+          subject,
+          mainConcepts: [conceptTitle || topic, conceptExplanation.slice(0, 400)],
+          supportingConcepts: [],
+          definitions: vocabTerms.slice(0, 6).map((v: any) => ({
+            term: String(v.term || topic),
+            definition: String(v.definition || conceptExplanation.slice(0, 120)),
+          })),
+          keyTerminology: vocabTerms.map((v: any) => String(v.term)).filter(Boolean),
+          processesAndMechanisms: [],
+          causeAndEffect: [],
+          sequencesAndStages: [],
+          comparisons: [],
+          realWorldApplications: [],
+          importantFacts: [conceptExplanation.slice(0, 400)],
+          misconceptions: [],
+          learningObjectives: [`Understand ${conceptTitle || topic}`],
+          recommendedDiagrams: [],
+          prerequisiteKnowledge: [],
+          sourceReferences: sourceReferences.map((r: any) => r.topicTitle || r.chapterTitle).filter(Boolean),
+        };
+      } else {
+        const conceptRes = await ConceptExtractionService.extractConcepts({
+          className,
+          subject,
+          chapter: chapterLabel,
+          topic,
+          excerpt,
+        });
+        conceptMap = conceptRes.conceptMap;
+      }
 
       if (!modalities) {
         const modRes = await ModalityGenerationService.generateAllModalities({
@@ -756,7 +793,7 @@ export const aiController = {
           subject,
           chapter: chapterLabel,
           topic,
-          conceptMap: conceptRes.conceptMap,
+          conceptMap,
         });
         modalities = modRes.modalities;
         ragSource = modRes.source;
@@ -767,7 +804,7 @@ export const aiController = {
         subject,
         chapter: chapterLabel,
         topic,
-        conceptMap: conceptRes.conceptMap,
+        conceptMap,
         questionCount: targetQuestions,
         difficulty: targetDifficulty,
       });
@@ -783,7 +820,7 @@ export const aiController = {
           chapter: chapterLabel,
           topic,
           textbookId: textbookId || null,
-          conceptExplanation: conceptExplanation || conceptRes.conceptMap.mainConcepts.join('. '),
+          conceptExplanation: conceptExplanation || conceptMap.mainConcepts.join('. '),
           modalities,
           sourceReferences,
           retrievalDiagnostics,
@@ -998,6 +1035,273 @@ export const aiController = {
         source: result.source,
         persisted: Boolean(activityRecord && resolvedOrderIndex !== null),
       });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Multimodal Visual Card-Jumble Deck Generator (4 / 8 / 12 cards scaled by level & standard)
+   */
+  async generateVisualCardDeck(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { className, subject, topic, contextSnippet, level, difficulty, forceAi, seed } = req.body;
+      if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
+        throw new AppError('topic is required to generate a visual card deck.', 400);
+      }
+      const parsedLevel = level === 1 || level === 2 || level === 3 ? level : undefined;
+      const deck = await VisualCardDeckService.generateCardDeck({
+        className: String(className || 'Class 4'),
+        subject: subject ? String(subject) : undefined,
+        topic: topic.trim(),
+        contextSnippet: contextSnippet || null,
+        level: parsedLevel,
+        difficulty,
+        forceAi: Boolean(forceAi),
+        seed: seed ? String(seed) : undefined,
+      });
+      res.json({ success: true, deck });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Paired Correct-vs-Distractor Diagram Generator (Visual Spot-Correct & Cross-Modal Audio->Visual)
+   */
+  async generateVisualPair(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { className, subject, topic, contextSnippet, narrationScript, mode, forceAi } = req.body;
+      if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
+        throw new AppError('topic is required to generate a visual diagram pair.', 400);
+      }
+      const pair = await VisualPairGeneratorService.generateVisualPair({
+        className: String(className || 'Class 4'),
+        subject: subject ? String(subject) : undefined,
+        topic: topic.trim(),
+        contextSnippet: contextSnippet || null,
+        narrationScript: narrationScript || null,
+        mode: mode === 'audio_to_visual_match' ? 'audio_to_visual_match' : 'visual_spot_correct',
+        forceAi: Boolean(forceAi),
+      });
+      res.json({ success: true, pair });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Neural Audio TTS Generator (Groq Orpheus w/ content-addressed .wav cache + safe browser fallback)
+   */
+  async generateAudioNarration(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { text, voice, speed, forceRefresh } = req.body;
+      if (!text || typeof text !== 'string' || text.trim().length < 4) {
+        throw new AppError('text is required to synthesize audio.', 400);
+      }
+      const audioMeta = await AudioGenerationService.synthesizeSpeech({
+        text: text.trim(),
+        voice: voice ? String(voice) : undefined,
+        speed: typeof speed === 'number' ? speed : undefined,
+        forceRefresh: Boolean(forceRefresh),
+      });
+      res.json({ success: true, audioMeta });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Structured Read/Write Task Generator (Cloze, Sentence Sequence, or Rubric Short Answer)
+   */
+  async generateReadWriteTask(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { className, subject, topic, contextSnippet, mode, difficulty } = req.body;
+      if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
+        throw new AppError('topic is required to generate a read/write task.', 400);
+      }
+      const task = await ReadWriteTaskGeneratorService.generateTask({
+        className: String(className || 'Class 4'),
+        subject: subject ? String(subject) : undefined,
+        topic: topic.trim(),
+        contextSnippet: contextSnippet || null,
+        mode,
+        difficulty,
+      });
+      res.json({ success: true, task });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Unified Multimodal VARK Assessment Generator: creates coordinated Visual Card-Jumble,
+   * Spot-Correct Diagram, Neural Audio->MCQ, Cross-Modal Audio->Visual 2-Image Match,
+   * Read/Write Suite, and Kinesthetic Activity from one PDF topic.
+   * All created activities are forced to Pending_Review.
+   */
+  async generateMultimodalAssessment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const {
+        textbookId,
+        classId,
+        className,
+        subject,
+        chapter,
+        topic,
+        difficulty,
+        cardLevel,
+        contextExcerpt,
+        saveAsPendingAssessment,
+        quizTitle,
+      } = req.body;
+      if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
+        throw new AppError('topic is required to generate a multimodal assessment.', 400);
+      }
+      const blueprint = await MultimodalAssessmentOrchestrator.generateBlueprint({
+        textbookId: textbookId ? String(textbookId) : undefined,
+        classId: classId ? String(classId) : undefined,
+        className: String(className || 'Class 4'),
+        subject: String(subject || 'Science'),
+        chapter: String(chapter || 'Chapter 1'),
+        topic: topic.trim(),
+        difficulty,
+        cardLevel: cardLevel === 1 || cardLevel === 2 || cardLevel === 3 ? cardLevel : undefined,
+        contextExcerpt: contextExcerpt ? String(contextExcerpt) : undefined,
+        saveAsPendingAssessment: saveAsPendingAssessment !== false,
+        quizTitle: quizTitle ? String(quizTitle) : undefined,
+      });
+      res.status(201).json({ success: true, blueprint });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Spec-Driven Universal Topic Image Engine:
+   * LLM first understands textbook topic & builds a detailed EducationalImageSpecification
+   * (deciding necessity, main subject, required objects, relationships, composition, labels,
+   * grade level, visual style & avoidItems), then generates and validates relevance.
+   */
+  async generateTopicImage(req: Request, res: Response, next: NextFunction) {
+    try {
+      const {
+        query,
+        topic,
+        subject,
+        className,
+        prompt,
+        contextSnippet,
+        options,
+        correctAnswer,
+        suppressLabels,
+        mode,
+        width,
+        height,
+        forceRefresh,
+        activityId,
+        questionId,
+      } = req.body;
+      const target = String(query || topic || '').trim();
+      if (target.length < 2) {
+        throw new AppError('query or topic is required to generate an image.', 400);
+      }
+
+      const image = await UniversalImageEngineService.generateTopicImage({
+        query: target,
+        topic: topic ? String(topic) : undefined,
+        subject: subject ? String(subject) : undefined,
+        className: className ? String(className) : undefined,
+        questionPrompt: prompt ? String(prompt) : undefined,
+        contextSnippet: contextSnippet ? String(contextSnippet) : null,
+        options: Array.isArray(options) ? options.map(String) : undefined,
+        correctAnswer: correctAnswer ? String(correctAnswer) : undefined,
+        suppressLabels: Boolean(suppressLabels),
+        mode: mode === 'ai_only' || mode === 'real_photo' ? mode : 'auto',
+        width: typeof width === 'number' ? width : undefined,
+        height: typeof height === 'number' ? height : undefined,
+        forceRefresh: Boolean(forceRefresh),
+      });
+
+      if (image.status === 'generated' && image.imageUrl && activityId && questionId) {
+        const act = await prisma.activity.findUnique({
+          where: { id: String(activityId) },
+          include: { questions: { orderBy: { orderIndex: 'asc' } } },
+        });
+        const q = act?.questions.find((item) => item.id === String(questionId));
+        if (act && q) {
+          const custom = (act.customization && typeof act.customization === 'object')
+            ? { ...(act.customization as Record<string, any>) }
+            : {};
+          const qImgs = custom.questionImages && typeof custom.questionImages === 'object' ? { ...custom.questionImages } : {};
+          qImgs[String(q.orderIndex)] = image.imageUrl;
+          await prisma.activity.update({
+            where: { id: act.id },
+            data: { customization: { ...custom, questionImages: qImgs } },
+          });
+        }
+      }
+
+      res.json({
+        success: true,
+        status: image.status,
+        image,
+        specification: image.specification,
+        validation: image.validation,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * 2x2 Real Picture Choice Grid Generator: LLM designs label-free specs per option,
+   * validates color & subject relevance, and caches verified images locally.
+   */
+  async generateChoiceImageGrid(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { options, subject, className, topic, prompt, contextSnippet, forceRefresh, activityId, questionId } = req.body;
+      if (!Array.isArray(options) || options.length < 2) {
+        throw new AppError('At least 2 options are required to build a picture choice grid.', 400);
+      }
+
+      const images = await UniversalImageEngineService.generateChoiceImageGrid(
+        options.map(String),
+        {
+          subject: subject ? String(subject) : undefined,
+          className: className ? String(className) : undefined,
+          topic: topic ? String(topic) : undefined,
+          questionPrompt: prompt ? String(prompt) : undefined,
+          contextSnippet: contextSnippet ? String(contextSnippet) : null,
+          forceRefresh: Boolean(forceRefresh),
+        }
+      );
+
+      let persisted = false;
+      if (activityId && questionId) {
+        const act = await prisma.activity.findUnique({
+          where: { id: String(activityId) },
+          include: { questions: { orderBy: { orderIndex: 'asc' } } },
+        });
+        const q = act?.questions.find((item) => item.id === String(questionId));
+        if (act && q) {
+          const custom = (act.customization && typeof act.customization === 'object')
+            ? { ...(act.customization as Record<string, any>) }
+            : {};
+          const gridMap =
+            custom.questionChoiceImages && typeof custom.questionChoiceImages === 'object'
+              ? { ...custom.questionChoiceImages }
+              : {};
+          gridMap[String(q.orderIndex)] = images;
+          await prisma.activity.update({
+            where: { id: act.id },
+            data: { customization: { ...custom, questionChoiceImages: gridMap } },
+          });
+          persisted = true;
+        }
+      }
+
+      res.json({ success: true, images, persisted });
     } catch (err) {
       next(err);
     }

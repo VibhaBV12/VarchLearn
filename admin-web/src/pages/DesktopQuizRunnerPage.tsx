@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Clock,
   Eye,
   Move,
   PenTool,
@@ -16,12 +17,28 @@ import {
 } from 'lucide-react';
 import { aiContentService } from '../services/aiContentService';
 import { ADMIN_API_CONFIG, ADMIN_TOKEN_KEY } from '../services/apiClient';
-import { KinestheticActivitySpec, ModalityKey, QuestionTelemetry, QuestionVisualDiagram, VarkDiagnosticReport } from '../../../shared/types';
+import {
+  AssessmentTaskKind,
+  KinestheticActivitySpec,
+  ModalityKey,
+  QuestionTelemetry,
+  QuestionVisualDiagram,
+  ReadWriteTaskSpec,
+  VarkDiagnosticReport,
+  VisualCardJumbleSpec,
+  VisualPairChoiceSpec,
+  AudioAssessmentSpec,
+} from '../../../shared/types';
 import { MODALITY_META } from '../../../shared/constants/theme';
+import { calculateExpectedTimeSeconds, formatCountdownMMSS } from '../../../shared/utils/performanceScoring';
 import { ModalityBarChart } from '../components/Charts';
 import { VisualDiagramViewer } from '../components/VisualDiagramViewer';
-import { VisualQuestionCard, needsVisualUpgradeForDisplay, resolveVisualDiagram } from '../components/VisualQuestionCard';
-import { KinestheticActivityWidget } from '../components/KinestheticActivityWidget';
+import { VisualQuestionCard, isPictureIdentifyQuestion, needsVisualUpgradeForDisplay, resolveVisualDiagram } from '../components/VisualQuestionCard';
+import { KinestheticActivityWidget, hasInteractiveKinestheticSpec, shouldHideMcqOptions } from '../components/KinestheticActivityWidget';
+import { VisualCardJumbleWidget } from '../components/VisualCardJumbleWidget';
+import { VisualPairMatchWidget } from '../components/VisualPairMatchWidget';
+import { ReadWriteTaskWidget } from '../components/ReadWriteTaskWidget';
+import { AudioPlayerWeb } from '../components/AudioPlayerWeb';
 
 interface FlattenedQuestion {
   activityId: string;
@@ -32,8 +49,15 @@ interface FlattenedQuestion {
   prompt: string;
   options: string[];
   hint?: string;
+  taskKind?: AssessmentTaskKind;
   visualDiagram?: QuestionVisualDiagram;
   kinestheticActivity?: KinestheticActivitySpec;
+  cardRecallSpec?: VisualCardJumbleSpec;
+  visualPairSpec?: VisualPairChoiceSpec;
+  audioAssessmentSpec?: AudioAssessmentSpec;
+  readWriteTaskSpec?: ReadWriteTaskSpec & { sequence?: { prompt: string; shuffledSentences?: string[]; orderedSentences?: string[] } };
+  choiceImages?: Array<{ label: string; imageUrl: string; altText: string; provider?: string }>;
+  generatedImageUrl?: string;
   customization: any;
 }
 
@@ -62,15 +86,17 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
   // Quiz progression state
   const [phase, setPhase] = useState<'intro' | 'taking' | 'results'>('intro');
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, any>>({});
   const [telemetry, setTelemetry] = useState<Record<string, QuestionTelemetry>>({});
   const [speakingQId, setSpeakingQId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // On-demand universal AI visual diagrams & kinesthetic activities (for legacy quizzes)
+  // On-demand universal AI visual diagrams, real photo grids & kinesthetic activities
   const [autoVisuals, setAutoVisuals] = useState<Record<string, QuestionVisualDiagram>>({});
+  const [autoChoiceImages, setAutoChoiceImages] = useState<Record<string, Array<{ label: string; imageUrl: string; altText: string; provider?: string }>>>({});
   const [generatingVisualId, setGeneratingVisualId] = useState<string | null>(null);
   const attemptedAutoIdsRef = useRef<Set<string>>(new Set());
+  const attemptedChoiceIdsRef = useRef<Set<string>>(new Set());
 
   const [autoKinesthetics, setAutoKinesthetics] = useState<Record<string, KinestheticActivitySpec>>({});
   const [generatingKinestheticId, setGeneratingKinestheticId] = useState<string | null>(null);
@@ -78,11 +104,15 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
 
   const questionStartRef = useRef<number>(Date.now());
   const quizStartRef = useRef<number>(Date.now());
+  const autoSubmittedRef = useRef<boolean>(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
 
   const [submissionResult, setSubmissionResult] = useState<{
     student: { name: string; className: string; section: string; gradeLevel: number; subject: string };
     diagnostics: VarkDiagnosticReport;
     totalTimeSeconds: number;
+    expectedTimeSeconds?: number;
+    timedOut?: boolean;
   } | null>(null);
 
   const isAdminLoggedIn = Boolean(localStorage.getItem(ADMIN_TOKEN_KEY));
@@ -140,8 +170,15 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
           prompt: hasContext ? rawPrompt.slice(splitIdx + 2).trim() : rawPrompt,
           options: q.options || [],
           hint: q.hint,
+          taskKind: q.taskKind,
           visualDiagram: q.visualDiagram,
           kinestheticActivity: q.kinestheticActivity,
+          cardRecallSpec: q.cardRecallSpec,
+          visualPairSpec: q.visualPairSpec,
+          audioAssessmentSpec: q.audioAssessmentSpec,
+          readWriteTaskSpec: q.readWriteTaskSpec,
+          choiceImages: q.choiceImages,
+          generatedImageUrl: q.generatedImageUrl,
           customization: act.customization,
         });
       }
@@ -150,6 +187,27 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
   }, [quiz]);
 
   const currentQuestion = questions[currentIndex];
+  const expectedTimeSeconds = useMemo(
+    () => calculateExpectedTimeSeconds(questions.length),
+    [questions.length]
+  );
+
+  // Visible countdown timer: ticks every second while taking the quiz and auto-submits at 00:00
+  useEffect(() => {
+    if (phase !== 'taking') return;
+    if (remainingSeconds <= 0) {
+      if (!autoSubmittedRef.current && !submitting) {
+        autoSubmittedRef.current = true;
+        handleSubmit(true);
+      }
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRemainingSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, remainingSeconds, submitting]);
   const activeGradeLevel =
     allClasses.find((c) => c.id === guestClassId)?.gradeLevel ||
     allClasses[0]?.gradeLevel ||
@@ -228,6 +286,30 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
     if (!isAdminLoggedIn) return;
 
     if (currentQuestion.modality === 'visual') {
+      const existingPhotos = autoChoiceImages[currentQuestion.questionId] || currentQuestion.choiceImages;
+      if (
+        isPictureIdentifyQuestion(currentQuestion.prompt, currentQuestion.options) &&
+        (!existingPhotos || existingPhotos.length < 2) &&
+        !attemptedChoiceIdsRef.current.has(currentQuestion.questionId)
+      ) {
+        attemptedChoiceIdsRef.current.add(currentQuestion.questionId);
+        aiContentService
+          .generateChoiceImageGrid({
+            options: currentQuestion.options,
+            subject: quiz?.subject,
+            className: `Class ${activeGradeLevel}`,
+            topic: currentQuestion.activityName,
+            activityId: currentQuestion.activityId,
+            questionId: currentQuestion.questionId,
+          })
+          .then((res) => {
+            if (res?.images?.length >= 2) {
+              setAutoChoiceImages((prev) => ({ ...prev, [currentQuestion.questionId]: res.images }));
+            }
+          })
+          .catch(() => {});
+      }
+
       const savedOrAuto = autoVisuals[currentQuestion.questionId] || currentQuestion.visualDiagram;
       const resolved = resolveVisualDiagram(
         savedOrAuto,
@@ -238,6 +320,7 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
       const needsUpgrade = needsVisualUpgradeForDisplay(savedOrAuto, activeGradeLevel);
       const hasFallbackNodes = Boolean(currentQuestion.customization?.learningExperience?.nodes);
       if (
+        !isPictureIdentifyQuestion(currentQuestion.prompt, currentQuestion.options) &&
         (!resolved.diagram && !hasFallbackNodes || needsUpgrade) &&
         !attemptedAutoIdsRef.current.has(currentQuestion.questionId)
       ) {
@@ -248,7 +331,11 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
 
     if (currentQuestion.modality === 'kinesthetic') {
       const savedOrAutoKin = autoKinesthetics[currentQuestion.questionId] || currentQuestion.kinestheticActivity;
-      if (!savedOrAutoKin && !attemptedKinIdsRef.current.has(currentQuestion.questionId)) {
+      const qTopic = `${quiz?.name || ''} ${currentQuestion.activityName || ''} ${currentQuestion.contextText || ''} ${currentQuestion.prompt}`;
+      const kinQs = questions.filter((item) => item.modality === 'kinesthetic');
+      const pIdx = Math.max(0, kinQs.findIndex((item) => item.questionId === currentQuestion.questionId));
+      const hasInstantLocalLab = hasInteractiveKinestheticSpec(null, qTopic, quiz?.subject || '', [], [], pIdx);
+      if (!savedOrAutoKin && !hasInstantLocalLab && !attemptedKinIdsRef.current.has(currentQuestion.questionId)) {
         attemptedKinIdsRef.current.add(currentQuestion.questionId);
         triggerKinestheticGeneration(currentQuestion, false);
       }
@@ -289,7 +376,11 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
 
   const playAuditoryClip = (q: FlattenedQuestion) => {
     stopSpeech();
-    const spokenText = q.contextText ? `${q.contextText}. ${q.prompt}` : q.prompt;
+    const cleanContext = (q.contextText || '')
+      .replace(/^(?:narrator\s+says|the\s+speaker\s+(?:says|warns|explains)|speaker\s+says|audio\s+clip)\s*:\s*/i, '')
+      .replace(/^["“]|["”]$/g, '')
+      .trim();
+    const spokenText = cleanContext ? `${cleanContext}. ${q.prompt}` : q.prompt;
     setTelemetry((prev) => {
       const existing = prev[q.questionId] || {
         questionId: q.questionId,
@@ -330,6 +421,8 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
     }
     quizStartRef.current = Date.now();
     questionStartRef.current = Date.now();
+    autoSubmittedRef.current = false;
+    setRemainingSeconds(calculateExpectedTimeSeconds(questions.length));
     setAnswers({});
     setTelemetry({});
     setCurrentIndex(0);
@@ -343,7 +436,26 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
     setCurrentIndex(nextIdx);
   };
 
-  const handleSubmit = async () => {
+  const handleKinestheticComplete = (questionId: string, completed: boolean) => {
+    setTelemetry((prev) => {
+      const existing = prev[questionId] || {
+        questionId,
+        timeSpentSec: 0,
+        audioPlayed: false,
+        replayCount: 0,
+      };
+      if (existing.kinestheticCompleted === completed) return prev;
+      return {
+        ...prev,
+        [questionId]: {
+          ...existing,
+          kinestheticCompleted: completed,
+        },
+      };
+    });
+  };
+
+  const handleSubmit = async (isTimeout = false) => {
     if (!assessmentId || !currentQuestion) return;
     stopSpeech();
 
@@ -361,13 +473,27 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
       timeSpentSec: Math.round((existingCurr.timeSpentSec + finalElapsed) * 10) / 10,
     };
 
-    const activityResults: Record<string, { activityId: string; questionAnswers: Record<string, number> }> = {};
+    const activityResults: Record<string, { activityId: string; questionAnswers: Record<string, any> }> = {};
     for (const q of questions) {
       if (!activityResults[q.activityId]) {
         activityResults[q.activityId] = { activityId: q.activityId, questionAnswers: {} };
       }
       if (answers[q.questionId] !== undefined) {
         activityResults[q.activityId].questionAnswers[q.questionId] = answers[q.questionId];
+      }
+      if (q.modality === 'kinesthetic') {
+        const qSpec = autoKinesthetics[q.questionId] || q.kinestheticActivity || null;
+        const kinQs = questions.filter((item) => item.modality === 'kinesthetic');
+        const pIdx = Math.max(0, kinQs.findIndex((item) => item.questionId === q.questionId));
+        const qTopic = `${quiz?.name || ''} ${q.activityName || ''} ${q.contextText || ''} ${q.prompt}`;
+        const hasInteractive = hasInteractiveKinestheticSpec(qSpec, qTopic, quiz?.subject || '', [], [], pIdx);
+        if (hasInteractive) {
+          mergedTelemetry[q.questionId] = {
+            ...(mergedTelemetry[q.questionId] || { questionId: q.questionId, timeSpentSec: 0 }),
+            kinestheticAttempted: true,
+            kinestheticCompleted: Boolean(mergedTelemetry[q.questionId]?.kinestheticCompleted),
+          };
+        }
       }
     }
 
@@ -382,11 +508,15 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
         activityResults,
         questionTelemetry: mergedTelemetry,
         totalTimeSeconds,
+        expectedTimeSeconds,
+        timedOut: isTimeout,
       });
       setSubmissionResult({
         student: res.student,
         diagnostics: res.diagnostics,
         totalTimeSeconds: res.result.totalTimeSeconds,
+        expectedTimeSeconds: (res.result as any).expectedTimeSeconds ?? expectedTimeSeconds,
+        timedOut: Boolean((res.result as any).timedOut ?? isTimeout),
       });
       setPhase('results');
     } catch (err: any) {
@@ -533,21 +663,36 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
         {/* TAKING QUIZ */}
         {phase === 'taking' && currentQuestion && (
           <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#E2D6F8] shadow-lg space-y-5">
-            {/* Progress */}
-            <div className="flex items-center justify-between text-xs font-bold">
+            {/* Progress + Visible Countdown Timer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
               <span className="text-[#64587A]">
                 Question {currentIndex + 1} of {questions.length}
               </span>
-              <span
-                className="px-2.5 py-1 rounded-full flex items-center gap-1.5"
-                style={{
-                  backgroundColor: MODALITY_META[currentQuestion.modality].bgColor,
-                  color: MODALITY_META[currentQuestion.modality].color,
-                }}
-              >
-                {React.createElement(ModalityIcon(currentQuestion.modality), { className: 'w-3.5 h-3.5' })}
-                {MODALITY_META[currentQuestion.modality].technicalName}
-              </span>
+              <div className="flex items-center gap-2">
+                <span
+                  data-testid="quiz-countdown-timer"
+                  className={`px-3 py-1 rounded-full flex items-center gap-1.5 font-mono font-extrabold border ${
+                    remainingSeconds <= 30
+                      ? 'bg-rose-100 text-rose-700 border-rose-300 animate-pulse'
+                      : remainingSeconds <= expectedTimeSeconds * 0.25
+                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                        : 'bg-[#F3EEFC] text-[#5B21B6] border-[#D8C7F7]'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  {formatCountdownMMSS(remainingSeconds)}
+                </span>
+                <span
+                  className="px-2.5 py-1 rounded-full flex items-center gap-1.5"
+                  style={{
+                    backgroundColor: MODALITY_META[currentQuestion.modality].bgColor,
+                    color: MODALITY_META[currentQuestion.modality].color,
+                  }}
+                >
+                  {React.createElement(ModalityIcon(currentQuestion.modality), { className: 'w-3.5 h-3.5' })}
+                  {MODALITY_META[currentQuestion.modality].technicalName}
+                </span>
+              </div>
             </div>
             <div className="w-full h-2 bg-[#F3EEFC] rounded-full overflow-hidden">
               <div
@@ -557,11 +702,56 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
             </div>
 
             {/* Modality-Specific Stimulus */}
-            {currentQuestion.modality === 'auditory' && (
+            {currentQuestion.modality === 'auditory' && currentQuestion.audioAssessmentSpec && (
+              <div className="space-y-4">
+                <AudioPlayerWeb
+                  audioTitle={currentQuestion.audioAssessmentSpec.title}
+                  narrationScript={currentQuestion.audioAssessmentSpec.narrationScript}
+                  audioMeta={currentQuestion.audioAssessmentSpec.audioMeta}
+                  audioBaseUrl={ADMIN_API_CONFIG.baseUrl.replace(/\/api\/v1\/?$/, '')}
+                  hideTranscript={currentQuestion.audioAssessmentSpec.hideTranscriptDuringTest}
+                  onAudioTelemetry={(audioTel) => {
+                    setTelemetry((prev) => ({
+                      ...prev,
+                      [currentQuestion.questionId]: {
+                        ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                        audioPlayed: audioTel.audioPlayed,
+                        audioListenPercent: audioTel.audioListenPercent,
+                        replayCount: audioTel.replayCount,
+                        audioPausedCount: audioTel.audioPausedCount,
+                      },
+                    }));
+                  }}
+                />
+                {currentQuestion.taskKind === 'audio_to_visual_match' &&
+                  currentQuestion.audioAssessmentSpec.visualMatch && (
+                    <VisualPairMatchWidget
+                      spec={currentQuestion.audioAssessmentSpec.visualMatch}
+                      label="After listening, choose the picture that matches what you heard:"
+                      selectedOptionId={telemetry[currentQuestion.questionId]?.selectedOptionId}
+                      onSelectOption={(optionId) => {
+                        setTelemetry((prev) => ({
+                          ...prev,
+                          [currentQuestion.questionId]: {
+                            ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                            taskKind: 'audio_to_visual_match',
+                            crossModalPair: 'auditory->visual',
+                            selectedOptionId: optionId,
+                            answeredBeforeAudioEnd: Number(prev[currentQuestion.questionId]?.audioListenPercent || 0) < 75,
+                          },
+                        }));
+                        setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: optionId }));
+                      }}
+                    />
+                  )}
+              </div>
+            )}
+
+            {currentQuestion.modality === 'auditory' && !currentQuestion.audioAssessmentSpec && (
               <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-extrabold text-blue-900 flex items-center gap-1.5">
-                    <Volume2 className="w-4 h-4" /> Listen Carefully Before Answering
+                    <Volume2 className="w-4 h-4" /> Listen Carefully — Audio Only
                   </div>
                   <button
                     type="button"
@@ -582,14 +772,126 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
                     )}
                   </button>
                 </div>
-                {currentQuestion.contextText && (
-                  <p className="text-xs text-blue-900/80 italic">{currentQuestion.contextText}</p>
-                )}
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-blue-800/80 bg-white/70 border border-blue-100 rounded-xl px-3 py-2">
+                  {speakingQId === currentQuestion.questionId ? (
+                    <>
+                      <span className="inline-flex items-end gap-0.5 h-3">
+                        <span className="w-1 h-2 bg-blue-600 rounded-full animate-pulse" />
+                        <span className="w-1 h-3 bg-blue-500 rounded-full animate-pulse" />
+                        <span className="w-1 h-1.5 bg-blue-600 rounded-full animate-pulse" />
+                      </span>
+                      <span>Playing audio... listen closely!</span>
+                    </>
+                  ) : telemetry[currentQuestion.questionId]?.audioPlayed ? (
+                    <span>
+                      Audio played ({telemetry[currentQuestion.questionId]?.replayCount || 1}x). Replay anytime before answering.
+                    </span>
+                  ) : (
+                    <span>Tap Play Audio to hear the clip. The spoken text is hidden to test your listening.</span>
+                  )}
+                </div>
               </div>
             )}
 
-            {currentQuestion.modality === 'visual' && (() => {
-              const effectiveInputDiagram = autoVisuals[currentQuestion.questionId] || currentQuestion.visualDiagram;
+            {currentQuestion.modality === 'visual' && currentQuestion.cardRecallSpec && (
+              <VisualCardJumbleWidget
+                spec={currentQuestion.cardRecallSpec}
+                onSelectResult={(res) => {
+                  setTelemetry((prev) => ({
+                    ...prev,
+                    [currentQuestion.questionId]: {
+                      ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                      taskKind: 'visual_card_jumble',
+                      crossModalPair: 'visual->recall',
+                      selectedCardId: res.selectedCardId,
+                      gridSize: res.gridSize,
+                      peekDurationSec: res.peekDurationSec,
+                      shuffleCompleted: res.shuffleCompleted,
+                      timeSpentSec: res.timeSpentSec,
+                    },
+                  }));
+                  setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: res.selectedCardId }));
+                }}
+              />
+            )}
+
+            {currentQuestion.modality === 'visual' && !currentQuestion.cardRecallSpec && currentQuestion.visualPairSpec && (
+              <VisualPairMatchWidget
+                spec={currentQuestion.visualPairSpec}
+                selectedOptionId={telemetry[currentQuestion.questionId]?.selectedOptionId}
+                onSelectOption={(optionId) => {
+                  setTelemetry((prev) => ({
+                    ...prev,
+                    [currentQuestion.questionId]: {
+                      ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                      taskKind: 'visual_spot_correct',
+                      selectedOptionId: optionId,
+                    },
+                  }));
+                  setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: optionId }));
+                }}
+              />
+            )}
+
+            {currentQuestion.modality === 'visual' &&
+              !currentQuestion.cardRecallSpec &&
+              !currentQuestion.visualPairSpec &&
+              (() => {
+                const apiOrigin = ADMIN_API_CONFIG.baseUrl.replace(/\/api\/v1\/?$/, '');
+                const choicePhotos = autoChoiceImages[currentQuestion.questionId] || currentQuestion.choiceImages;
+                if (choicePhotos && choicePhotos.length >= 2) {
+                  return (
+                    <div className="p-3 sm:p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-3">
+                      <div className="grid grid-cols-2 gap-3 max-w-[580px] mx-auto">
+                        {choicePhotos.map((img, idx) => {
+                          const picked = answers[currentQuestion.questionId] === idx;
+                          const src = /^https?:/i.test(img.imageUrl) ? img.imageUrl : `${apiOrigin}${img.imageUrl}`;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: idx }))}
+                              className={`relative rounded-2xl overflow-hidden border-3 bg-white aspect-[4/3] transition-all ${
+                                picked
+                                  ? 'border-[#7041C6] ring-4 ring-purple-200 shadow-lg'
+                                  : 'border-[#D8C7F7] hover:border-[#7041C6] shadow-sm'
+                              }`}
+                            >
+                              <span className="absolute top-2 left-2 z-10 w-7 h-7 rounded-lg bg-[#5B21B6] text-white text-xs font-extrabold flex items-center justify-center shadow">
+                                {img.label}
+                              </span>
+                              <img
+                                src={src}
+                                alt={`Picture ${img.label}`}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] font-bold text-[#64587A] text-center">
+                        Look closely at each picture and tap A, B, C, or D.
+                      </p>
+                    </div>
+                  );
+                }
+
+                if (currentQuestion.generatedImageUrl) {
+                  const singleSrc = /^https?:/i.test(currentQuestion.generatedImageUrl)
+                    ? currentQuestion.generatedImageUrl
+                    : `${apiOrigin}${currentQuestion.generatedImageUrl}`;
+                  return (
+                    <div className="p-3 sm:p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] flex justify-center">
+                      <img
+                        src={singleSrc}
+                        alt="Question visual"
+                        className="max-h-72 rounded-xl object-contain shadow-sm bg-white"
+                      />
+                    </div>
+                  );
+                }
+
+                const effectiveInputDiagram = autoVisuals[currentQuestion.questionId] || currentQuestion.visualDiagram;
               const resolvedVisual = resolveVisualDiagram(
                 effectiveInputDiagram,
                 currentQuestion.prompt,
@@ -652,7 +954,50 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
               );
             })()}
 
-            {(currentQuestion.modality === 'read_write' || currentQuestion.modality === 'kinesthetic') &&
+            {currentQuestion.modality === 'read_write' && currentQuestion.readWriteTaskSpec && (
+              <ReadWriteTaskWidget
+                spec={currentQuestion.readWriteTaskSpec}
+                selectedCloze={typeof answers[currentQuestion.questionId] === 'string' ? answers[currentQuestion.questionId] : undefined}
+                onSelectCloze={(word) => {
+                  setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: word }));
+                  setTelemetry((prev) => ({
+                    ...prev,
+                    [currentQuestion.questionId]: {
+                      ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                      taskKind: 'read_write_cloze',
+                    },
+                  }));
+                }}
+                orderedItems={Array.isArray(answers[currentQuestion.questionId]) ? answers[currentQuestion.questionId] : undefined}
+                onOrderChange={(items) => {
+                  setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: items }));
+                  setTelemetry((prev) => ({
+                    ...prev,
+                    [currentQuestion.questionId]: {
+                      ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                      taskKind: 'read_write_sequence',
+                    },
+                  }));
+                }}
+                writtenText={telemetry[currentQuestion.questionId]?.writtenAnswer || ''}
+                onWrittenChange={(text, count) => {
+                  setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: text }));
+                  setTelemetry((prev) => ({
+                    ...prev,
+                    [currentQuestion.questionId]: {
+                      ...(prev[currentQuestion.questionId] || { questionId: currentQuestion.questionId, timeSpentSec: 0 }),
+                      taskKind: 'read_write_short_answer',
+                      crossModalPair: 'read->write',
+                      writtenAnswer: text,
+                      writtenWordCount: count,
+                    },
+                  }));
+                }}
+              />
+            )}
+
+            {((currentQuestion.modality === 'read_write' && !currentQuestion.readWriteTaskSpec) ||
+              currentQuestion.modality === 'kinesthetic') &&
               currentQuestion.contextText && (
                 <div
                   className={`p-4 rounded-2xl border text-xs leading-relaxed ${
@@ -665,51 +1010,88 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
                 </div>
               )}
 
-            {currentQuestion.modality === 'kinesthetic' && (
-              <KinestheticActivityWidget
-                key={currentQuestion.questionId}
-                spec={autoKinesthetics[currentQuestion.questionId] || currentQuestion.kinestheticActivity || null}
-                topic={`${quiz?.name || ''} ${currentQuestion.activityName || ''} ${currentQuestion.prompt}`}
-                subject={quiz?.subject || ''}
-                className={`Class ${activeGradeLevel}`}
-                portionIndex={Math.max(
-                  0,
-                  questions.filter((item) => item.modality === 'kinesthetic').findIndex((item) => item.questionId === currentQuestion.questionId)
-                )}
-                loading={generatingKinestheticId === currentQuestion.questionId}
-                showRegenerate={isAdminLoggedIn}
-                onRegenerate={() => triggerKinestheticGeneration(currentQuestion, true)}
-              />
-            )}
+            {currentQuestion.modality === 'kinesthetic' && (() => {
+              const kinQs = questions.filter((item) => item.modality === 'kinesthetic');
+              const pIdx = Math.max(0, kinQs.findIndex((item) => item.questionId === currentQuestion.questionId));
+              const qSpec = autoKinesthetics[currentQuestion.questionId] || currentQuestion.kinestheticActivity || null;
+              const qTopic = `${quiz?.name || ''} ${currentQuestion.activityName || ''} ${currentQuestion.contextText || ''} ${currentQuestion.prompt}`;
+              return (
+                <div className="space-y-2">
+                  <KinestheticActivityWidget
+                    key={currentQuestion.questionId}
+                    spec={qSpec}
+                    topic={qTopic}
+                    subject={quiz?.subject || ''}
+                    className={`Class ${activeGradeLevel}`}
+                    portionIndex={pIdx}
+                    loading={generatingKinestheticId === currentQuestion.questionId}
+                    showRegenerate={isAdminLoggedIn}
+                    onRegenerate={() => triggerKinestheticGeneration(currentQuestion, true)}
+                    onComplete={(done) => handleKinestheticComplete(currentQuestion.questionId, done)}
+                  />
+                  {telemetry[currentQuestion.questionId]?.kinestheticCompleted && (
+                    <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      Activity completed — +1 point earned! Click Next to continue.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
-            {/* Prompt & Options */}
-            <h2 className="text-lg font-extrabold text-[#24163D]">{currentQuestion.prompt}</h2>
-            <div className="space-y-2.5">
-              {currentQuestion.options.map((opt, oi) => {
-                const picked = answers[currentQuestion.questionId] === oi;
-                return (
-                  <button
-                    key={oi}
-                    type="button"
-                    onClick={() => setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: oi }))}
-                    className={`w-full text-left p-4 rounded-2xl border-2 text-sm font-semibold transition-all flex items-center gap-3 ${
-                      picked
-                        ? 'border-[#7041C6] bg-[#F3EEFC] text-[#39245F]'
-                        : 'border-[#E2D6F8] bg-white hover:border-[#B69AE8] text-[#4A3B69]'
-                    }`}
-                  >
-                    <span
-                      className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${
-                        picked ? 'bg-[#7041C6] text-white' : 'bg-[#FAF8FF] text-[#7041C6]'
-                      }`}
-                    >
-                      {String.fromCharCode(65 + oi)}
-                    </span>
-                    <span>{opt}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Prompt & Options — hidden on standalone interactive widgets (Card Jumble, Diagram Pair, Audio->Visual, Read/Write Suite, Kinesthetic Lab)! */}
+            {!(
+              currentQuestion.cardRecallSpec ||
+              currentQuestion.visualPairSpec ||
+              currentQuestion.taskKind === 'audio_to_visual_match' ||
+              currentQuestion.readWriteTaskSpec ||
+              (currentQuestion.modality === 'kinesthetic' &&
+                shouldHideMcqOptions(
+                  autoKinesthetics[currentQuestion.questionId] || currentQuestion.kinestheticActivity || null,
+                  `${quiz?.name || ''} ${currentQuestion.activityName || ''} ${currentQuestion.contextText || ''} ${currentQuestion.prompt}`,
+                  quiz?.subject || '',
+                  [],
+                  [],
+                  Math.max(
+                    0,
+                    questions.filter((item) => item.modality === 'kinesthetic').findIndex((item) => item.questionId === currentQuestion.questionId)
+                  )
+                ))
+            ) && (
+              <>
+                <h2 className="text-lg font-extrabold text-[#24163D]">{currentQuestion.prompt}</h2>
+                <div className="space-y-2.5">
+                  {currentQuestion.options.map((opt, oi) => {
+                    const picked = answers[currentQuestion.questionId] === oi;
+                    const maskLabel =
+                      currentQuestion.modality === 'visual' &&
+                      isPictureIdentifyQuestion(currentQuestion.prompt, currentQuestion.options);
+                    const letter = String.fromCharCode(65 + oi);
+                    return (
+                      <button
+                        key={oi}
+                        type="button"
+                        onClick={() => setAnswers((prev) => ({ ...prev, [currentQuestion.questionId]: oi }))}
+                        className={`w-full text-left p-4 rounded-2xl border-2 text-sm font-semibold transition-all flex items-center gap-3 ${
+                          picked
+                            ? 'border-[#7041C6] bg-[#F3EEFC] text-[#39245F]'
+                            : 'border-[#E2D6F8] bg-white hover:border-[#B69AE8] text-[#4A3B69]'
+                        }`}
+                      >
+                        <span
+                          className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                            picked ? 'bg-[#7041C6] text-white' : 'bg-[#FAF8FF] text-[#7041C6]'
+                          }`}
+                        >
+                          {letter}
+                        </span>
+                        <span>{maskLabel ? `Picture ${letter}` : opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             {/* Navigation */}
             <div className="flex items-center justify-between pt-3 border-t border-[#F3EEFC]">
@@ -732,7 +1114,7 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
               ) : (
                 <button
                   type="button"
-                  onClick={handleSubmit}
+                  onClick={() => handleSubmit(false)}
                   disabled={submitting}
                   className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow"
                 >
@@ -751,25 +1133,60 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
               <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-8 h-8" />
               </div>
+              {submissionResult.timedOut && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold">
+                  <Clock className="w-3.5 h-3.5" /> Time expired — quiz was automatically submitted
+                </div>
+              )}
               <h2 className="text-2xl font-extrabold text-[#39245F]">
-                VARK Learning Profile — {submissionResult.student.name}
+                VARK Combined Performance — {submissionResult.student.name}
               </h2>
               <p className="text-xs font-bold text-[#7041C6]">
                 {submissionResult.student.className} (Sec {submissionResult.student.section}) ·{' '}
-                {submissionResult.student.subject} · {submissionResult.totalTimeSeconds}s
+                {submissionResult.student.subject} · Time: {formatCountdownMMSS(submissionResult.totalTimeSeconds)} /{' '}
+                {formatCountdownMMSS(submissionResult.expectedTimeSeconds || expectedTimeSeconds)}
               </p>
               <p className="text-sm text-[#4A3B69] max-w-xl mx-auto">
                 {submissionResult.diagnostics.overallSummary}
               </p>
             </div>
 
-            <ModalityBarChart
-              items={(['visual', 'auditory', 'read_write', 'kinesthetic'] as ModalityKey[]).map((m) => ({
-                label: `${MODALITY_META[m].technicalName} (${submissionResult.diagnostics.modalities[m].correctCount}/${submissionResult.diagnostics.modalities[m].totalCount})`,
-                value: submissionResult.diagnostics.modalities[m].scorePercent,
-                color: MODALITY_META[m].color,
-              }))}
-            />
+            {/* Overall Answer Evaluation Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+                <div className="text-xl font-extrabold text-emerald-700">{submissionResult.diagnostics.totalCorrect}</div>
+                <div className="text-[11px] font-bold text-emerald-900">Correct</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
+                <div className="text-xl font-extrabold text-rose-700">{submissionResult.diagnostics.totalWrong}</div>
+                <div className="text-[11px] font-bold text-rose-900">Incorrect</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+                <div className="text-xl font-extrabold text-amber-700">{submissionResult.diagnostics.totalUnanswered ?? 0}</div>
+                <div className="text-[11px] font-bold text-amber-900">Unanswered</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8]">
+                <div className="text-xl font-extrabold text-[#39245F]">{submissionResult.diagnostics.totalQuestions}</div>
+                <div className="text-[11px] font-bold text-[#64587A]">Total Questions</div>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <ModalityBarChart
+                items={(['visual', 'auditory', 'read_write', 'kinesthetic'] as ModalityKey[]).map((m) => {
+                  const md = submissionResult.diagnostics.modalities[m];
+                  const combined = md.combinedScorePercent ?? md.scorePercent;
+                  return {
+                    label: `${MODALITY_META[m].technicalName}`,
+                    value: combined,
+                    color: MODALITY_META[m].color,
+                  };
+                })}
+              />
+              <p className="text-[11px] text-center text-[#64587A] font-semibold">
+                Combined Performance (0–100) = (Accuracy × 70%) + (Time Efficiency × 30%)
+              </p>
+            </div>
 
             {submissionResult.diagnostics.attentionAlerts.length > 0 && (
               <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
@@ -787,27 +1204,69 @@ export const DesktopQuizRunnerPage: React.FC<{ isShareMode?: boolean }> = ({ isS
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {(['visual', 'auditory', 'read_write', 'kinesthetic'] as ModalityKey[]).map((m) => {
                 const d = submissionResult.diagnostics.modalities[m];
+                const combined = d.combinedScorePercent ?? d.scorePercent;
+                const acc = d.accuracyPercent ?? d.scorePercent;
+                const eff = d.timeEfficiencyPercent ?? 0;
                 return (
-                  <div key={m} className="p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-1.5 text-xs">
+                  <div key={m} className="p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-2 text-xs">
                     <div className="flex items-center justify-between font-extrabold">
                       <span style={{ color: MODALITY_META[m].color }}>{MODALITY_META[m].technicalName}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] uppercase ${
-                          d.status === 'strong'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : d.status === 'weak'
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-amber-100 text-amber-700'
-                        }`}
-                      >
-                        {d.wrongCount} wrong · {d.status}
+                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-white border border-[#E2D6F8] text-[#39245F]">
+                        Combined: {combined}%
                       </span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#4A3B69] font-semibold">
+                      <span>✓ {d.correctCount} correct</span>
+                      <span>✗ {d.wrongCount} wrong</span>
+                      <span>○ {d.unansweredCount ?? 0} unanswered</span>
+                      <span>Total: {d.totalCount}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-white rounded-xl p-2 border border-[#F0E9FC]">
+                      <div>Accuracy (70%): <strong>{acc}%</strong></div>
+                      <div>Time Eff. (30%): <strong>{eff}%</strong></div>
+                      {typeof d.actualTimeSec === 'number' && typeof d.expectedTimeSec === 'number' && (
+                        <div className="col-span-2 text-[#64587A]">
+                          Actual: {Math.round(d.actualTimeSec)}s · Expected: {Math.round(d.expectedTimeSec)}s
+                        </div>
+                      )}
                     </div>
                     <p className="text-[#4A3B69] leading-relaxed">{d.coachingRecommendation}</p>
                   </div>
                 );
               })}
             </div>
+
+            {/* Cross-Modal Transfer & Differential Insights */}
+            {submissionResult.diagnostics.crossModal && (
+              <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-extrabold text-indigo-950 uppercase">
+                    Cross-Modal Transfer & Correlation Insights
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-indigo-200 text-indigo-700">
+                    Next Card Level: {submissionResult.diagnostics.crossModal.adaptiveNextLevels.visualCardGrid} Cards
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  {submissionResult.diagnostics.crossModal.differentialFindings.map((f, idx) => (
+                    <div
+                      key={idx}
+                      className={`p-3 rounded-xl border space-y-1 ${
+                        f.severity === 'strength'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                          : f.severity === 'priority'
+                            ? 'bg-rose-50 border-rose-200 text-rose-950'
+                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                      }`}
+                    >
+                      <div className="font-extrabold">{f.headline}</div>
+                      <p className="opacity-90">{f.detail}</p>
+                      <p className="font-semibold">Practice: {f.practiceAction}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap justify-center gap-3 pt-2">
               <button

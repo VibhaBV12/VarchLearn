@@ -270,7 +270,7 @@ export class RagVarkGenerationService {
         },
         {
           temperature: 0.3,
-          maxOutputTokens: 6000,
+          maxOutputTokens: 3800,
           useCache: !input.forceRefresh,
           cacheNamespace,
           promptVersion: 'vark_v1',

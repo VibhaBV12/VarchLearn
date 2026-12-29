@@ -18,4 +18,6 @@ export * from './imageAssetService';
 export * from './svgSanitizer';
 export * from './visualDiagramGenerator.service';
 export * from './kinestheticActivityGenerator.service';
+export * from './semanticDiagramBuilder.service';
+export * from './activityConsistencyValidator.service';
 export * from './answerEvaluation.service';

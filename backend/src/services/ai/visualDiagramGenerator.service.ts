@@ -2,7 +2,10 @@ import { QuestionVisualDiagram } from '../../../../shared/types';
 import { AiProviderService } from './aiProvider.service';
 import { questionVisualDiagramSchema } from './generationSchemas';
 import { isRenderableVisualDiagram, synthesizeVisualFromQuestion } from './qualityValidation.service';
-import { sanitizeSvgMarkup } from './svgSanitizer';
+import { sanitizeSvgMarkup, stripSpoilerTextFromSvg } from './svgSanitizer';
+import { buildFlowerChoiceGridSvg, isFlowerChoiceQuestion } from '../visual/botanicalSvg';
+import { SemanticDiagramBuilderService } from './semanticDiagramBuilder.service';
+import { validateSvgLayout } from './activityConsistencyValidator.service';
 
 export interface VisualDiagramRequest {
   className: string;
@@ -52,7 +55,8 @@ function buildUniversalVisualPrompt(req: VisualDiagramRequest): string {
 - Use viewBox="0 0 560 320".
 - Draw 4 crisp rounded white cards with pastel border #D8C7F7 (top-left x=10,y=10,w=264,h=144; top-right x=286,y=10,w=264,h=144; bottom-left x=10,y=166,w=264,h=144; bottom-right x=286,y=166,w=264,h=144).
 - Give each card a rounded purple corner badge in top-left (x+8, y+8, 24×24 rx=7 fill="#5B21B6") with bold white letter A, B, C, or D matching the EXACT option order above!
-- CRITICAL: Inside EACH card, draw a REAL PICTORIAL ILLUSTRATION showing what that option visually means — NOT plain text boxes!
+- CRITICAL: Inside EACH card, center the illustration horizontally at x=142 (left column) and x=418 (right column), spanning at least 85x85px using >= 5 layered vector shapes (NEVER a tiny 1-circle blob in the corner!).
+  * STRICT ANTI-SPOILER RULE: When the question asks "Which picture/image/diagram/flower/shape shows X?", DO NOT write the answer/option names inside the cards! Show ONLY the pure recognizable illustration and the neutral A/B/C/D badge!
   * Example (Subtraction borrowing 830 − 467): Draw H | T | O column mini-charts inside each card showing the top number digits, a crisp red slash over the borrowed digit, a curved amber arrow carrying +10 or +100, and tiny blue ten-rods splitting into amber unit cubes!
   * Example (States of Matter / Solid, Liquid, Gas): Draw 3 distinct glass jars/boxes showing **tightly packed vibrating circles in a neat grid (solid)**, **closely spaced loose flowing circles (liquid)**, and **widely scattered fast-moving circles with motion lines (gas)**! For melting/evaporation, draw a real blue ice cube with heat waves turning into a rippling water puddle or rising steam swirls!
   * Example (Photosynthesis): Draw a cute potted green plant with curved leaves in the middle, gray CO₂ / sky-blue O₂ clouds on left & right, and bright purple arrow markers showing direction!
@@ -90,9 +94,11 @@ HARD QUALITY & SECURITY RULES:
      "svgMarkup": "<svg viewBox=\\"...\\" xmlns=\\"http://www.w3.org/2000/svg\\"><defs>...</defs>...</svg>"
    }
 2. NEVER draw boring generic text-only rounded rectangles connected by arrows, and NEVER draw random placeholder circles! Every visual element must depict the REAL math/science object from the question.
-3. Make sure EVERY label fits comfortably inside its box/card with zero overlap or truncation. Use concise labels.
-4. Keep svgMarkup valid XML, self-contained, under 18000 characters.
-5. Security: Use ONLY safe SVG vector tags (svg, g, rect, circle, ellipse, line, polyline, polygon, path, text, tspan, defs, linearGradient, radialGradient, stop, marker, clipPath, title, desc). NEVER use <script>, <image>, <foreignObject>, <style>, <iframe>, on* handlers, external URLs, or data: URIs.
+3. Make sure EVERY label fits comfortably inside its box/card with zero overlap or truncation. Place callout labels in clean left/right margins connected by leader lines.
+4. NEVER write quiz answer options (e.g., "A. True", "B. False", "A. Option...") inside the SVG!
+5. For biological/soil cross-sections, keep roots strictly BELOW the soil line unless the question explicitly states an anomaly (e.g., roots growing above soil).
+6. Keep svgMarkup valid XML, self-contained, under 18000 characters.
+7. Security: Use ONLY safe SVG vector tags (svg, g, rect, circle, ellipse, line, polyline, polygon, path, text, tspan, defs, linearGradient, radialGradient, stop, marker, clipPath, title, desc). NEVER use <script>, <image>, <foreignObject>, <style>, <iframe>, on* handlers, external URLs, or data: URIs.
 
 Return ONLY valid JSON.`;
 }
@@ -106,6 +112,41 @@ export class VisualDiagramGeneratorService {
     req: VisualDiagramRequest,
     options?: { forceAi?: boolean; useCache?: boolean }
   ): Promise<{ diagram: QuestionVisualDiagram; source: 'derived' | 'ai_svg' | 'ai_structured' }> {
+    // High-accuracy botanical vector gallery for flower identification (zero blobs, zero leaked labels!)
+    if (isFlowerChoiceQuestion(req.prompt, req.options || [])) {
+      return {
+        diagram: {
+          kind: 'custom_svg',
+          caption: 'Look closely at each flower picture and pick the right letter.',
+          altText: 'Four botanical flower illustrations labeled A, B, C, and D',
+          svgMarkup: buildFlowerChoiceGridSvg(req.options || []),
+        },
+        source: 'derived',
+      };
+    }
+
+    // Deterministic collision-free semantic diagram builder for anatomical/soil/polarity/seed-depth questions
+    // (fixes inverted roots polarity, missing roots below soil, overlapping labels, and embedded T/F text!)
+    const semanticSpec = SemanticDiagramBuilderService.detectFromQuestion(
+      req.prompt,
+      req.contextSnippet,
+      req.options || []
+    );
+    if (semanticSpec) {
+      return {
+        diagram: {
+          kind: 'custom_svg',
+          caption:
+            semanticSpec.archetype === 'callout_identify'
+              ? 'Look closely at each lettered part and choose the matching letter.'
+              : semanticSpec.caption || semanticSpec.title || 'Observe the diagram carefully.',
+          altText: semanticSpec.anomaly?.description || semanticSpec.title || 'Structured educational diagram',
+          svgMarkup: SemanticDiagramBuilderService.buildSvg(semanticSpec),
+        },
+        source: 'derived',
+      };
+    }
+
     if (!options?.forceAi) {
       const synthesized = synthesizeVisualFromQuestion(req.contextSnippet, req.prompt, req.options || []);
       if (synthesized && isRenderableVisualDiagram(synthesized)) {
@@ -126,7 +167,14 @@ export class VisualDiagramGeneratorService {
           if (!cleanSvg) {
             return { ok: false, error: 'svgMarkup failed safety or validity checks. Return clean <svg viewBox="0 0 460 230">...</svg> with only safe vector tags and no external refs/scripts.' };
           }
-          candidate.svgMarkup = cleanSvg;
+          candidate.svgMarkup = stripSpoilerTextFromSvg(cleanSvg, req.options || [], req.prompt);
+          const layoutCheck = validateSvgLayout(candidate.svgMarkup);
+          if (!layoutCheck.isValid) {
+            return {
+              ok: false,
+              error: `SVG layout check failed: ${layoutCheck.errors.join(' ')} Separate overlapping labels into clear margins, keep text inside viewBox, and NEVER embed "A. True / B. False" answer options inside the diagram.`,
+            };
+          }
         }
         const parsed = questionVisualDiagramSchema.safeParse(candidate);
         if (!parsed.success) {
@@ -137,7 +185,7 @@ export class VisualDiagramGeneratorService {
         }
         return { ok: true, value: parsed.data };
       },
-      { temperature: 0.4, maxOutputTokens: 6000, useCache: options?.useCache !== false }
+      { temperature: 0.4, maxOutputTokens: 2800, useCache: options?.useCache !== false }
     );
 
     return {
@@ -205,50 +253,70 @@ export class VisualDiagramGeneratorService {
   ): Promise<void> {
     const targetIndices: number[] = [];
     assessment.questions.forEach((q, idx) => {
-      if (q.modality === 'visual' && this.needsVisualIllustrationUpgrade(q.visualDiagram, assessment.className)) {
+      if (q.modality !== 'visual') return;
+      // Zero-cost deterministic upgrade for plant/soil/root-polarity/seed-depth questions
+      const semanticSpec = SemanticDiagramBuilderService.detectFromQuestion(
+        q.prompt || '',
+        q.contextSnippet,
+        q.options || []
+      );
+      if (semanticSpec) {
+        q.visualDiagram = {
+          kind: 'custom_svg',
+          caption:
+            semanticSpec.archetype === 'callout_identify'
+              ? 'Look closely at each lettered part and choose the matching letter.'
+              : semanticSpec.caption || semanticSpec.title || 'Observe the diagram carefully.',
+          altText: semanticSpec.anomaly?.description || semanticSpec.title || 'Structured educational diagram',
+          svgMarkup: SemanticDiagramBuilderService.buildSvg(semanticSpec),
+        };
+        return;
+      }
+      const existingSvgBroken =
+        q.visualDiagram?.kind === 'custom_svg' &&
+        q.visualDiagram?.svgMarkup &&
+        !validateSvgLayout(q.visualDiagram.svgMarkup).isValid;
+      if (existingSvgBroken || this.needsVisualIllustrationUpgrade(q.visualDiagram, assessment.className)) {
         targetIndices.push(idx);
       }
     });
 
     if (targetIndices.length === 0) return;
 
-    // Run in small staggered batches (concurrency 2, up to 6 questions) to avoid Groq 429 burst failures
-    // on Science/EVS quizzes that need multiple bespoke SVG illustrations.
-    const indices = targetIndices.slice(0, 6);
-    const BATCH_SIZE = 2;
-    for (let i = 0; i < indices.length; i += BATCH_SIZE) {
-      const batch = indices.slice(i, i + BATCH_SIZE);
-      await Promise.allSettled(
-        batch.map(async (idx) => {
-          const q = assessment.questions[idx];
-          const hadExisting = isRenderableVisualDiagram(q.visualDiagram);
-          for (let attempt = 1; attempt <= 2; attempt++) {
-            try {
-              const { diagram } = await this.generateVisualForQuestion(
-                {
-                  className: assessment.className,
-                  subject: assessment.subject,
-                  topic: assessment.topic,
-                  contextSnippet: q.contextSnippet,
-                  prompt: q.prompt,
-                  options: q.options,
-                  correctAnswer: q.correctAnswer,
-                },
-                { forceAi: hadExisting || attempt > 1, useCache: attempt === 1 }
-              );
-              q.visualDiagram = diagram;
-              break;
-            } catch (err: any) {
-              if (attempt === 2) {
-                console.warn(
-                  `[VisualDiagramGenerator] Could not auto-generate SVG for visual Q${idx + 1} (${assessment.topic}):`,
-                  err?.message || err
-                );
-              }
-            }
-          }
-        })
-      );
+    // Cap automatic extra SVG calls to 1 per quiz creation to fit Groq's 8,000 TPM free tier.
+    // Teachers can click "Regenerate Picture" on any other visual question on demand.
+    const indices = targetIndices.slice(0, 1);
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i];
+      const q = assessment.questions[idx];
+      const hadExisting = isRenderableVisualDiagram(q.visualDiagram);
+      try {
+        const { diagram } = await this.generateVisualForQuestion(
+          {
+            className: assessment.className,
+            subject: assessment.subject,
+            topic: assessment.topic,
+            contextSnippet: q.contextSnippet,
+            prompt: q.prompt,
+            options: q.options,
+            correctAnswer: q.correctAnswer,
+          },
+          { forceAi: hadExisting, useCache: true }
+        );
+        q.visualDiagram = diagram;
+      } catch (err: any) {
+        const msg = String(err?.message || err);
+        console.warn(
+          `[VisualDiagramGenerator] Could not auto-generate SVG for visual Q${idx + 1} (${assessment.topic}):`,
+          msg
+        );
+        if (/rate limit|429|CIRCUIT_BREAKER_OPEN/i.test(msg)) {
+          break;
+        }
+      }
+      if (i < indices.length - 1) {
+        await new Promise((res) => setTimeout(res, 400));
+      }
     }
   }
 }

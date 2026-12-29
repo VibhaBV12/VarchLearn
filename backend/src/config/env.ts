@@ -46,4 +46,20 @@ export const ENV = {
     const parsed = Number(process.env.RAG_TOP_K || 5);
     return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 5;
   },
+  // Multimodal Audio (Groq Orpheus Neural TTS) & Visual Image Provider settings
+  get audioTtsEnabled() { return (process.env.AUDIO_TTS_ENABLED || 'true').toLowerCase() !== 'false'; },
+  get groqTtsModel() { return process.env.GROQ_TTS_MODEL || 'canopylabs/orpheus-v1-english'; },
+  get groqTtsVoice() { return process.env.GROQ_TTS_VOICE || 'autumn'; },
+  get audioStorageDir() { return process.env.AUDIO_STORAGE_DIR || './uploads/generated-audio'; },
+  get aiImageGenerationEnabled() { return (process.env.AI_IMAGE_GENERATION_ENABLED ?? 'true').toLowerCase() !== 'false'; },
+  get imageProvider() { return (process.env.IMAGE_PROVIDER || 'svg').toLowerCase(); },
+  get geminiApiKey() { return process.env.GEMINI_API_KEY || ''; },
+  get openaiApiKey() { return process.env.OPENAI_API_KEY || ''; },
+  get hfApiToken() { return process.env.HF_API_TOKEN || ''; },
+  get imageModel() { return process.env.IMAGE_MODEL || ''; },
+  get imageStorageDir() { return process.env.IMAGE_STORAGE_DIR || './uploads/generated-visuals'; },
+  get mediaMaxFileBytes() {
+    const parsed = Number(process.env.MEDIA_MAX_FILE_BYTES || 8388608);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 8388608;
+  },
 };

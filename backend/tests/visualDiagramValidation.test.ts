@@ -6,7 +6,8 @@ import {
   synthesizeVisualFromQuestion,
   QualityValidationService,
 } from '../src/services/ai/qualityValidation.service';
-import { sanitizeSvgMarkup } from '../src/services/ai/svgSanitizer';
+import { sanitizeSvgMarkup, stripSpoilerTextFromSvg } from '../src/services/ai/svgSanitizer';
+import { buildFlowerChoiceGridSvg, isFlowerChoiceQuestion } from '../src/services/visual/botanicalSvg';
 import { VisualDiagramGeneratorService } from '../src/services/ai/visualDiagramGenerator.service';
 import { KinestheticActivityGeneratorService } from '../src/services/ai/kinestheticActivityGenerator.service';
 import { AiProviderService } from '../src/services/ai/aiProvider.service';
@@ -532,6 +533,32 @@ test('KinestheticActivityGeneratorService produces topic-exact spec from Groq', 
   }
 });
 
+test('stripSpoilerTextFromSvg strips leaked option names while keeping neutral A/B/C/D badges', () => {
+  const dirty = `<svg viewBox="0 0 560 320" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="260" height="140"/><text x="24" y="29">A</text><text x="142" y="138">Yellow Chrysanthemum</text><text x="300" y="29">B</text><text x="418" y="138">Red Dahlia</text><text x="24" y="185">C</text><text x="142" y="294">White Jasmine</text><text x="300" y="185">D</text><text x="418" y="294">Blue Hibiscus</text></svg>`;
+  const clean = stripSpoilerTextFromSvg(
+    dirty,
+    ['White jasmine', 'Red dahlia', 'Yellow chrysanthemum', 'Blue hibiscus'],
+    'Which picture shows a jasmine flower as described in the lesson?'
+  );
+  assert.doesNotMatch(clean, /Jasmine|Dahlia|Chrysanthemum|Hibiscus/i);
+  assert.match(clean, />A</);
+  assert.match(clean, />B</);
+  assert.match(clean, />C</);
+  assert.match(clean, />D</);
+});
+
+test('buildFlowerChoiceGridSvg renders recognizable multi-petal botanical flowers with zero leaked names', () => {
+  const opts = ['White jasmine', 'Red dahlia', 'Yellow chrysanthemum', 'Blue hibiscus'];
+  assert.equal(isFlowerChoiceQuestion('Which picture shows a jasmine flower?', opts), true);
+  const raw = buildFlowerChoiceGridSvg(opts);
+  const safe = sanitizeSvgMarkup(raw);
+  assert.ok(safe);
+  assert.doesNotMatch(safe, /jasmine|dahlia|chrysanthemum|hibiscus/i);
+  assert.ok((safe.match(/<path\b/g) || []).length >= 25, 'Should render rich multi-petal botanical paths');
+  assert.match(safe, />A</);
+  assert.match(safe, />D</);
+});
+
 test('ensureAssessmentKinestheticActivities keeps SAME activity kind across Q1 & Q2 with DIFFERENT portions', async () => {
   const origFetch = globalThis.fetch;
   const origKey = ENV.groqApiKey;
@@ -596,10 +623,10 @@ test('ensureAssessmentKinestheticActivities keeps SAME activity kind across Q1 &
     const asmt = {
       className: 'Class 4',
       subject: 'Science',
-      topic: 'States of Matter',
+      topic: 'Magnets and Poles',
       questions: [
-        { modality: 'kinesthetic', prompt: 'Sort ice, juice, and book.', options: ['Solid', 'Liquid', 'Gas'], correctAnswer: 'Solid' },
-        { modality: 'kinesthetic', prompt: 'Sort steam, oil, and brick.', options: ['Gas', 'Liquid', 'Solid'], correctAnswer: 'Gas' },
+        { modality: 'kinesthetic', prompt: 'Sort iron nail, wood, and steel clip.', options: ['Magnetic', 'Non-magnetic'], correctAnswer: 'Magnetic' },
+        { modality: 'kinesthetic', prompt: 'Sort plastic spoon, cobalt bar, and glass cup.', options: ['Magnetic', 'Non-magnetic'], correctAnswer: 'Magnetic' },
       ],
     };
     await KinestheticActivityGeneratorService.ensureAssessmentKinestheticActivities(asmt);

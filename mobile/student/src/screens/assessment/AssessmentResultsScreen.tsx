@@ -34,7 +34,7 @@ export const AssessmentResultsScreen: React.FC<Props> = ({ route, navigation }) 
       <View style={styles.card}>
         <ModalityBars scores={result.scores} showPercentages={showPercentages} />
         <Text style={styles.note}>
-          These bars help pick fun daily activities for you—they are never permanent labels!
+          Combined Performance (0–100) = 70% Accuracy + 30% Time Efficiency. These bars help pick fun daily activities for you—they are never permanent labels!
         </Text>
       </View>
 

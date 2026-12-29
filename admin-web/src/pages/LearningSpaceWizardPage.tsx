@@ -8,16 +8,12 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Copy,
-  Eye,
   Loader2,
-  Move,
-  PenTool,
   PlayCircle,
   Share2,
   Sparkles,
   Trash2,
   Upload,
-  Volume2,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
 import {
@@ -26,10 +22,8 @@ import {
   RagSourceReference,
 } from '../services/aiContentService';
 import { DifficultyLevel, ModalityKey, TextbookMock } from '../../../shared/types';
-import { VisualDiagramViewer } from '../components/VisualDiagramViewer';
-import { AudioPlayerWeb } from '../components/AudioPlayerWeb';
 import { VisualQuestionCard, resolveVisualDiagram } from '../components/VisualQuestionCard';
-import { KinestheticActivityWidget } from '../components/KinestheticActivityWidget';
+import { KinestheticActivityWidget, shouldHideMcqOptions } from '../components/KinestheticActivityWidget';
 import { MODALITY_META } from '../../../shared/constants/theme';
 
 const STEPS = [
@@ -82,8 +76,6 @@ export const LearningSpaceWizardPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [regenVisualIdx, setRegenVisualIdx] = useState<number | null>(null);
   const [regenKinIdx, setRegenKinIdx] = useState<number | null>(null);
-  const [step2Svg, setStep2Svg] = useState<string | null>(null);
-  const [generatingStep2Svg, setGeneratingStep2Svg] = useState(false);
 
   const handleRegenerateKinesthetic = async (idx: number) => {
     if (!draftAssessment) return;
@@ -124,29 +116,6 @@ export const LearningSpaceWizardPage: React.FC = () => {
       setErrorMsg(err?.message || 'Could not regenerate kinesthetic activity.');
     } finally {
       setRegenKinIdx(null);
-    }
-  };
-
-  const handleGenerateStep2Diagram = async () => {
-    if (!spaceResult) return;
-    setGeneratingStep2Svg(true);
-    setErrorMsg('');
-    try {
-      const res = await aiContentService.generateVisualDiagram({
-        className: derivedClassName,
-        subject,
-        topic: spaceResult.conceptTitle || activeTopicTitle,
-        contextSnippet: spaceResult.conceptExplanation,
-        prompt: `Create an impressive, clear educational diagram explaining "${spaceResult.conceptTitle || activeTopicTitle}" for ${derivedClassName} ${subject} students.`,
-        forceAi: true,
-      });
-      if (res?.diagram?.svgMarkup) {
-        setStep2Svg(res.diagram.svgMarkup);
-      }
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not generate diagram.');
-    } finally {
-      setGeneratingStep2Svg(false);
     }
   };
 
@@ -304,7 +273,6 @@ export const LearningSpaceWizardPage: React.FC = () => {
         source: res.learningSpace.source,
       });
       setDraftAssessment(res.assessmentDraft);
-      setStep2Svg(null);
       setStep(2);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to generate learning space & quiz.');
@@ -359,12 +327,6 @@ export const LearningSpaceWizardPage: React.FC = () => {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
-
-  const modalities = spaceResult?.modalities;
-  const visualMod = modalities?.visual;
-  const auditoryMod = modalities?.auditory;
-  const readWriteMod = modalities?.readWrite;
-  const kinestheticMod = modalities?.kinesthetic;
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -662,84 +624,6 @@ export const LearningSpaceWizardPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-4">
-            {/* Visual */}
-            {visualMod && (
-              <div className="bg-white rounded-2xl p-5 border border-amber-200 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-800 uppercase">
-                  <Eye className="w-4 h-4" /> Visual Material — {visualMod.title}
-                </div>
-                <VisualDiagramViewer
-                  title={visualMod.title}
-                  description={visualMod.visualExplanation || visualMod.description}
-                  visualType={(visualMod.diagramType as any) || 'annotated_diagram'}
-                  nodes={visualMod.elements}
-                  connections={visualMod.connections}
-                  instructions={visualMod.practiceTask}
-                  svgMarkup={step2Svg || undefined}
-                  onGenerateSvg={handleGenerateStep2Diagram}
-                  generatingSvg={generatingStep2Svg}
-                />
-              </div>
-            )}
-
-            {/* Auditory */}
-            {auditoryMod && (
-              <div className="bg-white rounded-2xl p-5 border border-blue-200 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-blue-800 uppercase">
-                  <Volume2 className="w-4 h-4" /> Auditory Material — {auditoryMod.title}
-                </div>
-                <AudioPlayerWeb
-                  audioTitle={auditoryMod.title}
-                  narrationScript={auditoryMod.narrationScript}
-                  segments={(auditoryMod.audioSegments || []).map((seg: any, idx: number) => ({
-                    index: idx + 1,
-                    title: seg.title,
-                    snippet: seg.snippet || seg.transcriptSnippet,
-                    listenTarget: seg.listenFor || seg.listenTarget,
-                  }))}
-                />
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Read/Write */}
-              {readWriteMod && (
-                <div className="bg-white rounded-2xl p-5 border border-purple-200 space-y-3 text-xs">
-                  <div className="flex items-center gap-2 font-extrabold text-purple-800 uppercase">
-                    <PenTool className="w-4 h-4" /> Read / Write — {readWriteMod.title}
-                  </div>
-                  <p className="text-[#39245F] leading-relaxed">{readWriteMod.readingPassage}</p>
-                  {Array.isArray(readWriteMod.vocabulary) && readWriteMod.vocabulary.length > 0 && (
-                    <div className="space-y-1.5">
-                      {readWriteMod.vocabulary.map((v: any, idx: number) => (
-                        <div key={idx} className="p-2 rounded-lg bg-[#FAF8FF] border border-purple-100">
-                          <strong>{v.term}:</strong> {v.definition}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Kinesthetic — REAL Interactive Hands-On Lab */}
-              {kinestheticMod && (
-                <div className="md:col-span-2">
-                  <KinestheticActivityWidget
-                    key={spaceResult.conceptTitle || activeTopicTitle}
-                    topic={spaceResult.conceptTitle || activeTopicTitle}
-                    subject={subject}
-                    className={derivedClassName}
-                    title={kinestheticMod.title}
-                    instructions={kinestheticMod.activeChallenge || kinestheticMod.scenario}
-                    steps={Array.isArray(kinestheticMod.stepByStepInstructions) ? kinestheticMod.stepByStepInstructions : []}
-                    vocabulary={Array.isArray(readWriteMod?.vocabulary) ? readWriteMod.vocabulary : []}
-                  />
-                </div>
-              )}
-            </div>
-          </div>
-
           <div className="flex justify-between">
             <button
               type="button"
@@ -858,7 +742,21 @@ export const LearningSpaceWizardPage: React.FC = () => {
                       onRegenerate={() => handleRegenerateKinesthetic(idx)}
                     />
                   )}
-                  {q.options && (
+                  {q.options &&
+                    !(
+                      q.modality === 'kinesthetic' &&
+                      shouldHideMcqOptions(
+                        (q as any).kinestheticActivity || null,
+                        `${draftAssessment.topic || activeTopicTitle} ${q.prompt}`,
+                        draftAssessment.subject || subject,
+                        [],
+                        [],
+                        Math.max(
+                          0,
+                          draftAssessment.questions.filter((item) => item.modality === 'kinesthetic').indexOf(q)
+                        )
+                      )
+                    ) && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
                       {q.options.map((opt, oi) => (
                         <div

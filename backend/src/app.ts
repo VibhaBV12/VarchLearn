@@ -7,6 +7,7 @@ import { swaggerSpec } from './config/swagger';
 import apiRouter from './routes';
 import { errorHandler } from './middleware/errorHandler';
 import { MetricsService } from './services/telemetry/metrics.service';
+import { MediaStorageService } from './services/media/mediaStorage.service';
 
 export function createApp() {
   const app = express();
@@ -50,6 +51,11 @@ export function createApp() {
       res.status(500).send(`# Scrape error: ${err?.message || 'unknown error'}\n`);
     }
   });
+
+  app.get('/api/v1/audio-assets/:fileName', MediaStorageService.serveAsset('audio'));
+  app.head('/api/v1/audio-assets/:fileName', MediaStorageService.serveAsset('audio'));
+  app.get('/api/v1/visual-assets/:fileName', MediaStorageService.serveAsset('visual'));
+  app.head('/api/v1/visual-assets/:fileName', MediaStorageService.serveAsset('visual'));
 
   app.use('/api/v1/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
   app.use('/api/v1', apiRouter);

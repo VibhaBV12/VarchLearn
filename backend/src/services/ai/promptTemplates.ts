@@ -397,28 +397,56 @@ Return ONLY this JSON. Fill ONLY the learningInput fields your chosen gameType n
     conceptMap: Record<string, unknown>;
     questionCount?: number;
     difficulty?: DifficultyLevel;
+    targetsOverride?: { visual: number; auditory: number; read_write: number; kinesthetic: number };
+    avoidPrompts?: string[];
   }): string {
-    const qCount = Math.max(4, Math.min(params.questionCount || 8, 12));
-    const diff = params.difficulty || 'Medium';
-    const base = Math.floor(qCount / 4);
-    const rem = qCount % 4;
-    const targets = {
+    const diff: DifficultyLevel = params.difficulty || 'Medium';
+    const rawCount = Math.max(4, Math.min(params.questionCount || 8, 16));
+    const base = Math.floor(rawCount / 4);
+    const rem = rawCount % 4;
+    const targets = params.targetsOverride || {
       visual: base + (rem > 0 ? 1 : 0),
       auditory: base + (rem > 1 ? 1 : 0),
       read_write: base + (rem > 2 ? 1 : 0),
       kinesthetic: base,
     };
+    const qCount = targets.visual + targets.auditory + targets.read_write + targets.kinesthetic;
+
+    const difficultyRules =
+      diff === 'Easy'
+        ? `DIFFICULTY LEVEL: EASY (MANDATORY FOR EVERY QUESTION)
+- Focus on direct recall, identification, and simple 1-step understanding.
+- Use short, friendly sentences, familiar everyday examples, and simple numbers.
+- Set "difficulty": "Easy" on EVERY question.`
+        : diff === 'Hard'
+          ? `DIFFICULTY LEVEL: HARD (MANDATORY FOR EVERY QUESTION)
+- Focus on multi-step reasoning, analysis, comparison, cause-and-effect, and "what would happen if..." questions.
+- Include assertion-reasoning or challenging application scenarios with closely matched, plausible distractors.
+- Set "difficulty": "Hard" on EVERY question (NO trivial recall questions!).`
+          : `DIFFICULTY LEVEL: MEDIUM (MANDATORY FOR EVERY QUESTION)
+- Focus on conceptual understanding and 1–2 step real-life application scenarios.
+- Use believable misconception-based distractors.
+- Set "difficulty": "Medium" on EVERY question.`;
+
+    const avoidBlock =
+      params.avoidPrompts && params.avoidPrompts.length > 0
+        ? `\nDO NOT REPEAT OR PARAPHRASE ANY OF THESE ALREADY-GENERATED QUESTIONS:\n${params.avoidPrompts
+            .map((p, i) => `${i + 1}. ${p}`)
+            .join('\n')}\n`
+        : '';
 
     return `You are an expert teacher and assessment designer. Write a diagnostic quiz that students find fair, clear and interesting.
 Audience: ${audienceLine(params.className)} (${params.subject}). Topic: "${params.topic}" (Chapter: ${params.chapter}). Difficulty: ${diff}.
+
+${difficultyRules}
 
 LESSON KNOWLEDGE (the ONLY source of facts):
 ${JSON.stringify(params.conceptMap)}
 
 ${SOURCE_RULES}
-
+${avoidBlock}
 STRUCTURE
-- Exactly ${qCount} questions with EXACT per-modality counts:
+- You MUST return EXACTLY ${qCount} playable questions (NEVER fewer than ${qCount}, NEVER more than ${qCount}) with EXACT per-modality counts:
   ${targets.visual} visual, ${targets.auditory} auditory, ${targets.read_write} read_write, and ${targets.kinesthetic} kinesthetic.
   Tag every question with its modality:
   * visual: the question MUST include a COMPLETE, NON-EMPTY structured "visualDiagram" object adapted to ${params.className} so the student sees an impressive, textbook-grade picture/diagram right inside the question! (For Classes 1-5: prefer rich concrete visuals like dot_groups, fraction_bar, array_grid, place_value with equation/hidePlace, geometry_shape, or omit visualDiagram when a bespoke custom SVG illustration is best so our dedicated Illustrator generates a colorful 2×2 or hero SVG! Never return plain text-only flow_options for topics like borrowing, subtraction, geometry, animals, or cycles unless each step is a true input→process→output gas/energy flow like photosynthesis. For Classes 6-8: structured schematics, geometry_shape with measurements, fraction_compare, and flow_options.) NEVER return an empty object like { "kind": "labeled_diagram" } without nodes! NEVER use a single answer-revealing process_flow when asking "Which step/flow/order is correct?"! Choose the best kind for the topic:

@@ -174,7 +174,7 @@ export const InsightsOverviewPage: React.FC = () => {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white rounded-2xl p-6 border border-[#E2D6F8] space-y-3">
-              <h2 className="text-lg font-extrabold text-[#39245F]">Average VARK Modality Profile</h2>
+              <h2 className="text-lg font-extrabold text-[#39245F]">Average VARK Combined Performance (0–100)</h2>
               <p className="text-xs text-[#64587A]">{overview.cohortSummary}</p>
               <ModalityBarChart
                 items={(['visual', 'auditory', 'read_write', 'kinesthetic'] as ModalityKey[]).map((m) => ({
@@ -183,6 +183,9 @@ export const InsightsOverviewPage: React.FC = () => {
                   color: MODALITY_META[m].color,
                 }))}
               />
+              <p className="text-[11px] text-center text-[#64587A]">
+                Formula: (Accuracy × 70%) + (Time Efficiency × 30%)
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl p-6 border border-[#E2D6F8] space-y-4">
@@ -218,6 +221,59 @@ export const InsightsOverviewPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Cohort Cross-Modal Correlation Matrix (strictly guarded at N >= 8) */}
+          {overview.correlationMatrix && (
+            <div className="bg-white rounded-2xl p-6 border border-[#E2D6F8] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-extrabold text-[#39245F]">Cross-Modality Correlation Matrix</h2>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#F3EEFC] text-[#5B21B6]">
+                  Sample: N = {overview.correlationMatrix.sampleSize}
+                </span>
+              </div>
+              <p className="text-xs text-[#64587A]">{overview.correlationMatrix.takeaway}</p>
+              {!overview.correlationMatrix.insufficientSample && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr>
+                        <th className="p-2 text-left text-[#64587A]">Modality</th>
+                        {overview.correlationMatrix.dimensions.map((d: string) => (
+                          <th key={d} className="p-2 text-center font-bold text-[#39245F] capitalize">
+                            {d.replace(/_/g, ' ')}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {overview.correlationMatrix.dimensions.map((rowDim: string, ri: number) => (
+                        <tr key={rowDim} className="border-t border-[#F3EEFC]">
+                          <td className="p-2 font-bold text-[#39245F] capitalize">{rowDim.replace(/_/g, ' ')}</td>
+                          {overview.correlationMatrix.matrix[ri].map((val: number | null, ci: number) => {
+                            const bg =
+                              val === null
+                                ? 'bg-slate-50 text-slate-400'
+                                : val >= 0.6
+                                  ? 'bg-emerald-100 text-emerald-900 font-bold'
+                                  : val >= 0.3
+                                    ? 'bg-emerald-50 text-emerald-800'
+                                    : val <= -0.3
+                                      ? 'bg-rose-50 text-rose-800'
+                                      : 'bg-white text-[#4A3B69]';
+                            return (
+                              <td key={ci} className={`p-2 text-center rounded ${bg}`}>
+                                {val === null ? '—' : val.toFixed(2)}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -356,13 +412,51 @@ export const InsightsOverviewPage: React.FC = () => {
                               <div key={m} className="p-3.5 rounded-xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-1">
                                 <div className="flex justify-between font-extrabold">
                                   <span style={{ color: MODALITY_META[m].color }}>{MODALITY_META[m].technicalName}</span>
-                                  <span className="text-[#64587A]">{d.status}</span>
+                                  <span className="text-[#39245F]">{d.combinedScorePercent ?? d.scorePercent}% · {d.status}</span>
                                 </div>
+                                {(typeof d.accuracyPercent === 'number' || typeof d.timeEfficiencyPercent === 'number') && (
+                                  <div className="text-[11px] text-[#64587A]">
+                                    Acc: {d.accuracyPercent ?? d.scorePercent}% · Time Eff: {d.timeEfficiencyPercent ?? 0}%
+                                    {typeof d.unansweredCount === 'number' && d.unansweredCount > 0 ? ` · ${d.unansweredCount} unanswered` : ''}
+                                  </div>
+                                )}
                                 <p className="text-[#4A3B69]">{d.coachingRecommendation}</p>
                               </div>
                             );
                           })}
                         </div>
+
+                        {report.crossModal && (
+                          <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-2 text-xs">
+                            <div className="flex flex-wrap justify-between gap-2 font-extrabold text-indigo-950 uppercase">
+                              <span>Cross-Modal Transfer Profile</span>
+                              <span>Next Card Deck: {report.crossModal.adaptiveNextLevels.visualCardGrid} cards</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div className="p-2.5 rounded-xl bg-white border border-indigo-100">
+                                <strong>Audio → Visual Match:</strong>{' '}
+                                {report.crossModal.transferBridges.audioToVisual.scorePercent !== null
+                                  ? `${report.crossModal.transferBridges.audioToVisual.scorePercent}% (${report.crossModal.transferBridges.audioToVisual.correctCount}/${report.crossModal.transferBridges.audioToVisual.totalCount})`
+                                  : 'Not tested yet'}
+                                <p className="text-[11px] text-[#64587A] mt-0.5">
+                                  {report.crossModal.transferBridges.audioToVisual.interpretation}
+                                </p>
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-white border border-indigo-100">
+                                <strong>Visual Memory (4/8/12 Cards):</strong>{' '}
+                                4:{' '}
+                                {report.crossModal.transferBridges.visualMemoryCurve.level4.accuracyPercent ?? '—'}% · 8:{' '}
+                                {report.crossModal.transferBridges.visualMemoryCurve.level8.accuracyPercent ?? '—'}% · 12:{' '}
+                                {report.crossModal.transferBridges.visualMemoryCurve.level12.accuracyPercent ?? '—'}%
+                              </div>
+                            </div>
+                            {report.crossModal.differentialFindings.map((f, i) => (
+                              <div key={i} className="p-2 rounded-lg bg-white/80 border border-indigo-100">
+                                <strong>{f.headline}:</strong> {f.practiceAction}
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                         {selectedStudent.history.length >= 2 && (
                           <div className="pt-3 border-t border-[#F3EEFC] space-y-3">

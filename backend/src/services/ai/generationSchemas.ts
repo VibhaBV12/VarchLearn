@@ -565,6 +565,72 @@ export const questionVisualDiagramSchema = z.object({
   }
 });
 
+export const semanticDiagramSchema = z.object({
+  archetype: z.enum(['layered_cross_section', 'callout_identify', 'dual_comparison', 'process_cycle']),
+  sceneTheme: z.enum(['plant_soil', 'seed_depth', 'earth_layers', 'water_cycle', 'circuit_board', 'generic_labeled']),
+  title: z.string().optional(),
+  caption: z.string().optional(),
+  boundaryLabel: z.string().optional(),
+  anomaly: z.object({
+    partId: z.string().min(1),
+    placement: z.enum(['above_boundary', 'below_boundary', 'reversed_flow']),
+    description: z.string().optional(),
+  }).optional(),
+  parts: z.array(z.object({
+    id: z.string().min(1),
+    label: z.string().min(1),
+    zone: z.enum(['above', 'boundary', 'below']),
+    role: z.string().optional(),
+    calloutLetter: z.string().optional(),
+  })).min(2),
+  showPartLabels: z.boolean(),
+});
+
+export const comparisonSimSchema = z.object({
+  variableLabel: z.string().min(1),
+  unit: z.string().default(''),
+  min: z.number(),
+  max: z.number(),
+  outcomeLabel: z.string().min(1),
+  outcomeUnit: z.string().default(''),
+  visualScene: z.enum(['seed_depth', 'plant_sunlight', 'bar_compare', 'ramp_speed', 'thermal_compare']),
+  entityA: z.object({ id: z.literal('A'), label: z.string().min(1), initialValue: z.number(), locked: z.boolean().optional() }),
+  entityB: z.object({ id: z.literal('B'), label: z.string().min(1), initialValue: z.number(), locked: z.boolean().optional() }),
+  outcomeCurve: z.object({
+    optimalValue: z.number(),
+    maxOutcome: z.number(),
+    minOutcome: z.number(),
+    spread: z.number().positive(),
+  }),
+  question: z.string().min(5),
+  correctEntityId: z.enum(['A', 'B', 'equal']),
+  explanation: z.string().min(5),
+});
+
+export const dragDropDiagramSchema = z.object({
+  diagram: semanticDiagramSchema,
+  labels: z.array(z.object({ id: z.string().min(1), text: z.string().min(1) })).min(2),
+  targets: z.array(z.object({ id: z.string().min(1), partId: z.string().min(1), expectedLabelId: z.string().min(1) })).min(2),
+  hideMcqOptions: z.literal(true).default(true),
+}).superRefine((d, ctx) => {
+  if (d.diagram.showPartLabels) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'dragDropDiagram.diagram.showPartLabels must be false before submission' });
+  }
+  if (d.labels.length !== d.targets.length) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'labels and targets must have a 1:1 count' });
+  }
+  const partIds = new Set(d.diagram.parts.map((p) => p.id));
+  const labelIds = new Set(d.labels.map((l) => l.id));
+  for (const t of d.targets) {
+    if (!partIds.has(t.partId)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `target references unknown partId "${t.partId}"` });
+    }
+    if (!labelIds.has(t.expectedLabelId)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `target references unknown expectedLabelId "${t.expectedLabelId}"` });
+    }
+  }
+});
+
 export const kinestheticActivitySchema = z.object({
   kind: z.enum([
     'sorting_bins',
@@ -572,10 +638,13 @@ export const kinestheticActivitySchema = z.object({
     'match_pairs',
     'drag_fill',
     'simulation_slider',
+    'comparison_sim',
+    'drag_drop_diagram',
     'math_lab',
   ]),
   title: z.string().min(2).max(120),
   instruction: z.string().min(5).max(240),
+  hideMcqOptions: z.boolean().optional(),
   sortingBins: z.object({
     bins: z.array(z.object({ id: z.string().min(1), label: z.string().min(1) })).min(2).max(4),
     items: z.array(z.object({ id: z.string().min(1), label: z.string().min(1), binId: z.string().min(1) })).min(3).max(9),
@@ -609,10 +678,16 @@ export const kinestheticActivitySchema = z.object({
         'bar',
         'plant_growth',
         'circuit',
+        'depth_scale',
+        'growth_bar',
+        'level_gauge',
+        'temperature_gauge',
       ]),
       description: z.string().min(2),
     })).min(2).max(5),
   }).optional(),
+  comparisonSim: comparisonSimSchema.optional(),
+  dragDropDiagram: dragDropDiagramSchema.optional(),
   mathLab: z.object({
     labType: z.enum([
       'fraction_tiles',
@@ -624,7 +699,7 @@ export const kinestheticActivitySchema = z.object({
       'plant_label',
     ]),
     targetValue: z.number().optional(),
-    targetFraction: z.enum(['1', '3/4', '1/2']).optional(),
+    targetFraction: z.string().optional(),
   }).optional(),
 }).superRefine((s, ctx) => {
   switch (s.kind) {
@@ -657,6 +732,16 @@ export const kinestheticActivitySchema = z.object({
     case 'simulation_slider':
       if (!s.simulationSlider || s.simulationSlider.max <= s.simulationSlider.min || s.simulationSlider.states.length < 2) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'simulation_slider requires max > min and at least 2 states' });
+      }
+      break;
+    case 'comparison_sim':
+      if (!s.comparisonSim || s.comparisonSim.max <= s.comparisonSim.min) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'comparison_sim requires valid comparisonSim with max > min' });
+      }
+      break;
+    case 'drag_drop_diagram':
+      if (!s.dragDropDiagram) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'drag_drop_diagram requires dragDropDiagram' });
       }
       break;
     case 'math_lab':

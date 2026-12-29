@@ -53,7 +53,7 @@ export class ActivityGenerationService {
         }
         return { ok: true, value: validated.activity };
       },
-      { temperature: 0.4, maxOutputTokens: 5000, useCache: !input.forceRefresh }
+      { temperature: 0.4, maxOutputTokens: 3500, useCache: !input.forceRefresh }
     );
 
     // Enrich visual activities with real image assets for cards & diagrams

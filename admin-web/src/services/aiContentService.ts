@@ -901,9 +901,11 @@ export const aiContentService = {
     payload: {
       studentId?: string;
       guestStudent?: { name: string; classId: string };
-      activityResults: Record<string, { activityId: string; questionAnswers: Record<string, number>; timeTakenSeconds?: number }>;
+      activityResults: Record<string, { activityId: string; questionAnswers: Record<string, any>; timeTakenSeconds?: number }>;
       questionTelemetry: Record<string, QuestionTelemetry>;
       totalTimeSeconds: number;
+      expectedTimeSeconds?: number;
+      timedOut?: boolean;
     }
   ): Promise<{
     success: boolean;
@@ -1070,6 +1072,129 @@ export const aiContentService = {
     persisted: boolean;
   }> {
     return adminApiRequest('/ai/kinesthetic-activity', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateVisualCardDeck(params: {
+    className: string;
+    subject?: string;
+    topic: string;
+    contextSnippet?: string | null;
+    level?: 1 | 2 | 3;
+    difficulty?: string;
+    forceAi?: boolean;
+    seed?: string;
+  }): Promise<{ success: boolean; deck: any }> {
+    return adminApiRequest('/ai/visual-card-deck', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateVisualPair(params: {
+    className: string;
+    subject?: string;
+    topic: string;
+    contextSnippet?: string | null;
+    narrationScript?: string | null;
+    mode?: 'visual_spot_correct' | 'audio_to_visual_match';
+    forceAi?: boolean;
+  }): Promise<{ success: boolean; pair: any }> {
+    return adminApiRequest('/ai/visual-pair', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateAudioNarration(params: {
+    text: string;
+    voice?: string;
+    speed?: number;
+    forceRefresh?: boolean;
+  }): Promise<{ success: boolean; audioMeta: any }> {
+    return adminApiRequest('/ai/audio/generate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateReadWriteTask(params: {
+    className: string;
+    subject?: string;
+    topic: string;
+    contextSnippet?: string | null;
+    mode?: 'mcq' | 'cloze' | 'sequence' | 'short_answer';
+    difficulty?: string;
+  }): Promise<{ success: boolean; task: any }> {
+    return adminApiRequest('/ai/read-write-task', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateMultimodalAssessment(params: {
+    textbookId?: string;
+    classId?: string;
+    className: string;
+    subject: string;
+    chapter: string;
+    topic: string;
+    difficulty?: string;
+    cardLevel?: 1 | 2 | 3;
+    contextExcerpt?: string;
+    saveAsPendingAssessment?: boolean;
+    quizTitle?: string;
+  }): Promise<{ success: boolean; blueprint: any }> {
+    return adminApiRequest('/ai/multimodal-assessment/generate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateTopicImage(params: {
+    query: string;
+    topic?: string;
+    subject?: string;
+    className?: string;
+    mode?: 'auto' | 'ai_only' | 'real_photo';
+    width?: number;
+    height?: number;
+    forceRefresh?: boolean;
+    activityId?: string;
+    questionId?: string;
+  }): Promise<{
+    success: boolean;
+    image: {
+      imageUrl: string;
+      provider: string;
+      model: string;
+      sourceTitle: string;
+      byteSize: number;
+      cached: boolean;
+    };
+  }> {
+    return adminApiRequest('/ai/image/generate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async generateChoiceImageGrid(params: {
+    options: string[];
+    subject?: string;
+    className?: string;
+    topic?: string;
+    forceRefresh?: boolean;
+    activityId?: string;
+    questionId?: string;
+  }): Promise<{
+    success: boolean;
+    images: Array<{ label: string; imageUrl: string; altText: string; provider: string; cached: boolean }>;
+    persisted: boolean;
+  }> {
+    return adminApiRequest('/ai/image/choice-grid', {
       method: 'POST',
       body: JSON.stringify(params),
     });

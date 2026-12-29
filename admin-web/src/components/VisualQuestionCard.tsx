@@ -58,6 +58,119 @@ export function sanitizeSvgForBrowser(raw: string | undefined | null): string | 
 }
 
 /**
+ * Defense-in-depth client-side spoiler scrubber: removes <text> elements inside SVGs
+ * that leak quiz answer options on "Which picture/image/flower shows..." questions.
+ */
+function stripSpoilerTextFromSvg(svg: string, options: string[] = [], prompt = ''): string {
+  if (!svg || !options.length) return svg;
+  if (!/\bwhich\s+(?:picture|image|diagram|illustration|photo|flower|shape|animal|plant|object|card|drawing|figure|one)\b/i.test(prompt)) {
+    return svg;
+  }
+  const generic = new Set(['white', 'black', 'red', 'blue', 'yellow', 'green', 'pink', 'orange', 'purple', 'brown', 'with', 'from', 'that', 'this', 'have', 'shows', 'option', 'image', 'picture', 'diagram', 'flower', 'plant', 'only', 'both', 'none', 'more', 'less', 'part', 'step']);
+  const phrases: string[] = [];
+  const tokens = new Set<string>();
+  for (const opt of options) {
+    const clean = String(opt || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (clean.length >= 4) phrases.push(clean);
+    for (const w of clean.split(' ')) {
+      if (w.length >= 4 && !generic.has(w)) tokens.add(w);
+    }
+  }
+  if (!phrases.length && !tokens.size) return svg;
+  return svg.replace(/<text\b[^>]*>([\s\S]*?)<\/text>/gi, (full, inner) => {
+    const plain = String(inner || '').replace(/<[^>]+>/g, '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!plain || /^[a-d1-9]$/.test(plain)) return full;
+    if (phrases.some((p) => plain === p || (p.length >= 5 && plain.includes(p)))) return '';
+    if (plain.split(' ').some((w) => tokens.has(w))) return '';
+    return full;
+  });
+}
+
+const FLOWER_WORD_RE = /\b(jasmine|dahlia|chrysanthemum|hibiscus|rose|lotus|sunflower|marigold|lily|tulip|daisy)\b/i;
+
+export function isPictureIdentifyQuestion(prompt: string, options: string[]): boolean {
+  return (
+    options.length >= 2 &&
+    /\bwhich\s+(?:picture|image|diagram|illustration|photo|flower|drawing|figure)\b/i.test(prompt || '') &&
+    options.some((o) => FLOWER_WORD_RE.test(String(o || '')))
+  );
+}
+
+function buildFlowerColor(text: string, fallback: string) {
+  const t = text.toLowerCase();
+  if (/\bwhite\b/.test(t)) return { petal: '#FFFFFF', petalDark: '#94A3B8', center: '#FBBF24' };
+  if (/\byellow|gold/.test(t)) return { petal: '#FACC15', petalDark: '#D97706', center: '#92400E' };
+  if (/\bred|crimson|scarlet/.test(t)) return { petal: '#EF4444', petalDark: '#991B1B', center: '#FDE047' };
+  if (/\bblue|indigo|violet/.test(t)) return { petal: '#3B82F6', petalDark: '#1E3A8A', center: '#FDE047' };
+  if (/\bpink|magenta|rose/.test(t)) return { petal: '#F472B6', petalDark: '#BE185D', center: '#FDE047' };
+  if (/\borange|marigold/.test(t)) return { petal: '#FB923C', petalDark: '#C2410C', center: '#78350F' };
+  if (/\bpurple|lavender/.test(t)) return { petal: '#A855F7', petalDark: '#6B21A8', center: '#FDE047' };
+  return { petal: fallback, petalDark: '#64748B', center: '#FBBF24' };
+}
+
+function drawRichFlowerSvg(optionText: string, cx: number, cy: number): string {
+  const t = optionText.toLowerCase();
+  const leaves =
+    `<path d="M${cx},${cy + 14} Q${cx - 3},${cy + 36} ${cx},${cy + 56}" stroke="#15803D" stroke-width="4.5" stroke-linecap="round" fill="none"/>` +
+    `<path d="M${cx - 2},${cy + 40} Q${cx - 28},${cy + 26} ${cx - 34},${cy + 46} Q${cx - 16},${cy + 52} ${cx - 2},${cy + 40} Z" fill="#22C55E" stroke="#15803D" stroke-width="1.8"/>` +
+    `<path d="M${cx + 2},${cy + 36} Q${cx + 28},${cy + 22} ${cx + 34},${cy + 42} Q${cx + 16},${cy + 48} ${cx + 2},${cy + 36} Z" fill="#16A34A" stroke="#15803D" stroke-width="1.8"/>`;
+
+  if (/jasmine/.test(t)) {
+    const c = buildFlowerColor(t, '#FFFFFF');
+    let p = '';
+    for (let i = 0; i < 6; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 60 - 90})"><path d="M0,0 C-9,-12 -8,-28 0,-38 C8,-28 9,-12 0,0 Z" fill="${c.petal}" stroke="${c.petalDark}" stroke-width="1.8"/></g>`;
+    return leaves + p + `<circle cx="${cx}" cy="${cy}" r="6.5" fill="${c.center}" stroke="#D97706" stroke-width="1.5"/><circle cx="${cx}" cy="${cy}" r="2.2" fill="#FEF3C7"/>`;
+  }
+  if (/dahlia/.test(t)) {
+    const c = buildFlowerColor(t, '#EF4444');
+    let p = '';
+    for (let i = 0; i < 12; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 30})"><path d="M0,0 C-8,-12 -7,-30 0,-40 C7,-30 8,-12 0,0 Z" fill="${c.petalDark}" stroke="#7F1D1D" stroke-width="0.9"/></g>`;
+    for (let i = 0; i < 12; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 30 + 15})"><path d="M0,0 C-7,-10 -6,-24 0,-31 C6,-24 7,-10 0,0 Z" fill="${c.petal}" stroke="#FCA5A5" stroke-width="0.8"/></g>`;
+    for (let i = 0; i < 8; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 45})"><path d="M0,0 C-5,-8 -4,-16 0,-20 C4,-16 5,-8 0,0 Z" fill="#FCA5A5"/></g>`;
+    return leaves + p + `<circle cx="${cx}" cy="${cy}" r="7" fill="${c.center}"/>`;
+  }
+  if (/chrysanthemum|marigold|daisy/.test(t)) {
+    const isDaisy = /daisy/.test(t);
+    const c = buildFlowerColor(t, isDaisy ? '#FFFFFF' : '#FACC15');
+    const n = isDaisy ? 12 : 18;
+    let p = '';
+    for (let i = 0; i < n; i++) {
+      const len = isDaisy ? 38 : i % 2 === 0 ? 39 : 33;
+      p += `<g transform="translate(${cx},${cy}) rotate(${(i * 360) / n})"><ellipse cx="0" cy="${-len / 2 - 4}" rx="5" ry="${len / 2}" fill="${i % 2 === 0 ? c.petal : c.petalDark}" stroke="${c.petalDark}" stroke-width="0.8"/></g>`;
+    }
+    return leaves + p + `<circle cx="${cx}" cy="${cy}" r="11" fill="${c.center}" stroke="#78350F" stroke-width="1.2"/>`;
+  }
+  if (/hibiscus/.test(t)) {
+    const c = buildFlowerColor(t, '#3B82F6');
+    let p = '';
+    for (let i = 0; i < 5; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 72 - 90})"><path d="M0,0 C-18,-10 -22,-32 -10,-39 C-2,-42 2,-42 10,-39 C22,-32 18,-10 0,0 Z" fill="${c.petal}" stroke="${c.petalDark}" stroke-width="1.6"/></g>`;
+    return leaves + p + `<circle cx="${cx}" cy="${cy}" r="9" fill="${c.petalDark}" fill-opacity="0.55"/><line x1="${cx}" y1="${cy}" x2="${cx + 12}" y2="${cy - 26}" stroke="#FDE047" stroke-width="3.2" stroke-linecap="round"/><circle cx="${cx + 12}" cy="${cy - 27}" r="3.5" fill="#EF4444"/><circle cx="${cx + 7}" cy="${cy - 22}" r="2.2" fill="#FEF08A"/>`;
+  }
+  const c = buildFlowerColor(t, '#F472B6');
+  let p = '';
+  for (let i = 0; i < 5; i++) p += `<g transform="translate(${cx},${cy}) rotate(${i * 72 - 90})"><path d="M0,0 C-14,-12 -15,-30 0,-38 C15,-30 14,-12 0,0 Z" fill="${c.petal}" stroke="${c.petalDark}" stroke-width="1.6"/></g>`;
+  return leaves + p + `<circle cx="${cx}" cy="${cy}" r="9" fill="${c.center}" stroke="#B45309" stroke-width="1.2"/>`;
+}
+
+function buildFlowerGridSvg(options: string[]): string {
+  const pos = [
+    { x: 10, y: 10, cx: 142, cy: 76 },
+    { x: 286, y: 10, cx: 418, cy: 76 },
+    { x: 10, y: 166, cx: 142, cy: 232 },
+    { x: 286, y: 166, cx: 418, cy: 232 },
+  ];
+  const cards = options.slice(0, 4).map((opt, idx) => {
+    const p = pos[idx];
+    const letter = String.fromCharCode(65 + idx);
+    return `<rect x="${p.x}" y="${p.y}" width="264" height="144" rx="16" fill="#FFFFFF" stroke="#D8C7F7" stroke-width="2.5"/>` +
+      `<rect x="${p.x + 10}" y="${p.y + 10}" width="28" height="28" rx="8" fill="#5B21B6"/>` +
+      `<text x="${p.x + 24}" y="${p.y + 29}" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="14" fill="#FFFFFF">${letter}</text>` +
+      drawRichFlowerSvg(opt, p.cx, p.cy);
+  }).join('');
+  return `<svg viewBox="0 0 560 320" xmlns="http://www.w3.org/2000/svg" role="img" preserveAspectRatio="xMidYMid meet"><rect x="0" y="0" width="560" height="320" rx="20" fill="#F8F6FC"/>${cards}</svg>`;
+}
+
+/**
  * Returns true ONLY if the diagram object contains actual renderable geometry/data.
  * Prevents empty AI shells like { kind: "labeled_diagram" } from short-circuiting fallback parsing.
  */
@@ -1165,6 +1278,114 @@ export function needsVisualUpgradeForDisplay(diagram: any, gradeLevel = 4): bool
   return false;
 }
 
+function buildSemanticPlantSoilSvg(options: {
+  rootsAboveSoil?: boolean;
+  calloutIdentify?: boolean;
+}): string {
+  const SOIL_Y = 198;
+  const cx = 280;
+  const { rootsAboveSoil = false, calloutIdentify = false } = options;
+  const rootYTop = rootsAboveSoil ? 148 : SOIL_Y;
+  const stemBaseY = rootsAboveSoil ? 148 : SOIL_Y;
+  const stemTopY = rootsAboveSoil ? 66 : 82;
+  const leafY = rootsAboveSoil ? 116 : 146;
+  const flowerY = rootsAboveSoil ? 56 : 70;
+
+  const drawCallout = (ax: number, ay: number, lx: number, ly: number, text: string, badgeOnly: boolean) => {
+    const base =
+      `<line x1="${ax}" y1="${ay}" x2="${lx}" y2="${ly}" stroke="#4C1D95" stroke-width="2" stroke-dasharray="4,2"/>` +
+      `<circle cx="${ax}" cy="${ay}" r="4.5" fill="#7041C6" stroke="#FFFFFF" stroke-width="1.5"/>`;
+    if (badgeOnly) {
+      return (
+        base +
+        `<circle cx="${lx}" cy="${ly}" r="14" fill="#5B21B6" stroke="#FFFFFF" stroke-width="2.5"/>` +
+        `<text x="${lx}" y="${ly + 5}" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="13" fill="#FFFFFF">${text}</text>`
+      );
+    }
+    const w = Math.max(76, text.length * 8 + 22);
+    return (
+      base +
+      `<rect x="${lx - w / 2}" y="${ly - 13}" width="${w}" height="26" rx="13" fill="#FFFFFF" stroke="#7041C6" stroke-width="2"/>` +
+      `<text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="700" font-size="11.5" fill="#24163D">${text}</text>`
+    );
+  };
+
+  let petals = '';
+  for (let i = 0; i < 6; i++) {
+    petals += `<g transform="translate(${cx},${flowerY}) rotate(${i * 60})"><ellipse cx="0" cy="-20" rx="10" ry="15" fill="#F472B6" stroke="#BE185D" stroke-width="1.5"/></g>`;
+  }
+
+  const roots = rootsAboveSoil
+    ? `<g stroke="#B45309" stroke-linecap="round" fill="none">
+        <path d="M${cx},${rootYTop} C${cx - 24},${rootYTop + 18} ${cx - 56},${rootYTop + 26} ${cx - 72},${SOIL_Y - 4}" stroke-width="4.5"/>
+        <path d="M${cx},${rootYTop} C${cx - 10},${rootYTop + 20} ${cx - 24},${rootYTop + 34} ${cx - 32},${SOIL_Y - 3}" stroke-width="4"/>
+        <path d="M${cx},${rootYTop} C${cx + 12},${rootYTop + 20} ${cx + 26},${rootYTop + 34} ${cx + 36},${SOIL_Y - 3}" stroke-width="4"/>
+        <path d="M${cx},${rootYTop} C${cx + 26},${rootYTop + 16} ${cx + 58},${rootYTop + 28} ${cx + 76},${SOIL_Y - 4}" stroke-width="4.5"/>
+      </g>`
+    : `<g stroke="#FDE68A" stroke-linecap="round" fill="none">
+        <path d="M${cx},${rootYTop} Q${cx - 2},${rootYTop + 48} ${cx},${rootYTop + 92}" stroke-width="5.5"/>
+        <path d="M${cx},${rootYTop + 18} Q${cx - 34},${rootYTop + 34} ${cx - 72},${rootYTop + 62}" stroke-width="3.8"/>
+        <path d="M${cx},${rootYTop + 22} Q${cx + 36},${rootYTop + 38} ${cx + 74},${rootYTop + 64}" stroke-width="3.8"/>
+        <path d="M${cx - 2},${rootYTop + 46} Q${cx - 38},${rootYTop + 64} ${cx - 56},${rootYTop + 88}" stroke-width="3"/>
+        <path d="M${cx + 2},${rootYTop + 48} Q${cx + 36},${rootYTop + 66} ${cx + 54},${rootYTop + 90}" stroke-width="3"/>
+      </g>`;
+
+  const callouts = calloutIdentify
+    ? drawCallout(cx + 18, flowerY, 432, 70, 'A', true) +
+      drawCallout(cx - 44, leafY - 4, 112, 120, 'B', true) +
+      drawCallout(cx + 4, Math.round((stemBaseY + stemTopY) / 2) + 8, 432, 148, 'C', true) +
+      drawCallout(cx + 48, rootsAboveSoil ? 172 : SOIL_Y + 48, 432, rootsAboveSoil ? 184 : 256, 'D', true)
+    : drawCallout(cx + 18, flowerY, 432, 70, 'Flower', false) +
+      drawCallout(cx - 44, leafY - 4, 112, 120, 'Leaves', false) +
+      drawCallout(cx + 4, Math.round((stemBaseY + stemTopY) / 2) + 8, 432, 148, 'Stem', false) +
+      drawCallout(cx + 48, rootsAboveSoil ? 172 : SOIL_Y + 48, 432, rootsAboveSoil ? 184 : 256, 'Roots', false);
+
+  return `<svg viewBox="0 0 560 320" xmlns="http://www.w3.org/2000/svg" role="img" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <linearGradient id="vqSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#DBEAFE"/><stop offset="100%" stop-color="#F0F9FF"/></linearGradient>
+      <linearGradient id="vqSoil" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#92400E"/><stop offset="100%" stop-color="#5C2808"/></linearGradient>
+    </defs>
+    <rect x="0" y="0" width="560" height="320" rx="18" fill="url(#vqSky)"/>
+    <circle cx="82" cy="54" r="24" fill="#FBBF24" stroke="#F59E0B" stroke-width="2"/>
+    <ellipse cx="470" cy="52" rx="34" ry="15" fill="#FFFFFF" opacity="0.9"/>
+    <rect x="0" y="${SOIL_Y}" width="560" height="${320 - SOIL_Y}" fill="url(#vqSoil)"/>
+    <path d="M0,${SOIL_Y} Q140,${SOIL_Y - 5} 280,${SOIL_Y} T560,${SOIL_Y}" fill="none" stroke="#15803D" stroke-width="6"/>
+    <text x="16" y="${SOIL_Y + 20}" font-family="system-ui,sans-serif" font-weight="700" font-size="11" fill="#FDE68A">Soil Surface</text>
+    ${roots}
+    <line x1="${cx}" y1="${stemBaseY}" x2="${cx}" y2="${stemTopY}" stroke="#15803D" stroke-width="7" stroke-linecap="round"/>
+    <path d="M${cx - 2},${leafY} Q${cx - 46},${leafY - 26} ${cx - 64},${leafY + 4} Q${cx - 32},${leafY + 22} ${cx - 2},${leafY} Z" fill="#22C55E" stroke="#15803D" stroke-width="2"/>
+    <path d="M${cx + 2},${leafY - 12} Q${cx + 46},${leafY - 38} ${cx + 64},${leafY - 8} Q${cx + 32},${leafY + 10} ${cx + 2},${leafY - 12} Z" fill="#4ADE80" stroke="#15803D" stroke-width="2"/>
+    ${petals}
+    <circle cx="${cx}" cy="${flowerY}" r="11" fill="#FBBF24" stroke="#B45309" stroke-width="2"/>
+    ${callouts}
+  </svg>`;
+}
+
+function detectSemanticDiagramUpgrade(prompt: string, contextText?: string | null): QuestionVisualDiagram | null {
+  const combined = `${contextText || ''} ${prompt || ''}`.toLowerCase();
+  if (/\broots?\b.{0,30}\babove\b.{0,20}\bsoil\b/i.test(combined)) {
+    return {
+      kind: 'custom_svg',
+      caption: 'Observe carefully where the roots are drawn relative to the soil surface.',
+      altText: 'Plant diagram showing roots positioned above the soil line',
+      svgMarkup: buildSemanticPlantSoilSvg({ rootsAboveSoil: true, calloutIdentify: false }),
+    };
+  }
+  if (
+    /\bwhich\s+(?:part|letter|label|arrow)\b/i.test(prompt || '') &&
+    /\b(root|roots|root system|stem|leaf|leaves|flower)\b/i.test(combined) &&
+    !/\b(depth|two seeds|shallow|deep)\b/i.test(combined)
+  ) {
+    return {
+      kind: 'custom_svg',
+      caption: 'Look closely at each lettered part and choose the matching letter.',
+      altText: 'Plant diagram with neutral letter callouts A, B, C, and D',
+      svgMarkup: buildSemanticPlantSoilSvg({ rootsAboveSoil: false, calloutIdentify: true }),
+    };
+  }
+  return null;
+}
+
 /**
  * Resolves the effective diagram AND tracks whether it was AI-authored, deterministically derived, or missing.
  */
@@ -1174,6 +1395,10 @@ export function resolveVisualDiagram(
   options: string[] = [],
   contextText?: string | null
 ): { diagram: QuestionVisualDiagram | null; source: 'ai' | 'derived' | 'none' } {
+  const semanticUpgrade = detectSemanticDiagramUpgrade(prompt, contextText);
+  if (semanticUpgrade) {
+    return { diagram: semanticUpgrade, source: 'derived' };
+  }
   if (isRenderableDiagram(diagram)) {
     return { diagram, source: 'ai' };
   }
@@ -1229,21 +1454,44 @@ export const VisualQuestionCard: React.FC<VisualQuestionCardProps> = ({
     return showSourceBadge ? badgeEl : null;
   }
 
+  // Instant high-clarity botanical flower upgrade (zero ugly blobs, zero leaked answer names!)
+  if (isPictureIdentifyQuestion(prompt, options) && !showSourceBadge) {
+    const flowerSvg = buildFlowerGridSvg(options);
+    return (
+      <div className="p-3 sm:p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-2">
+        <div
+          className="w-full max-w-[560px] mx-auto rounded-xl overflow-hidden bg-white shadow-xs [&_svg]:w-full [&_svg]:h-auto [&_svg]:block"
+          role="img"
+          aria-label="Four flower illustrations labeled A, B, C, and D"
+          dangerouslySetInnerHTML={{ __html: flowerSvg }}
+        />
+        <p className="text-[11px] font-bold text-[#64587A] text-center">
+          Look closely at each flower picture and pick the right letter.
+        </p>
+      </div>
+    );
+  }
+
   // Universal Sanitized Inline SVG (works for ANY topic, ANY subject, ANY class!)
   if (effectiveDiagram.kind === 'custom_svg' && effectiveDiagram.svgMarkup) {
-    const safeSvg = sanitizeSvgForBrowser(effectiveDiagram.svgMarkup);
-    if (!safeSvg) return showSourceBadge ? badgeEl : null;
+    const cleanRaw = sanitizeSvgForBrowser(effectiveDiagram.svgMarkup);
+    if (!cleanRaw) return showSourceBadge ? badgeEl : null;
+    const safeSvg = !showSourceBadge ? stripSpoilerTextFromSvg(cleanRaw, options, prompt) : cleanRaw;
+    const cleanCaption =
+      !showSourceBadge && effectiveDiagram.caption && isPictureIdentifyQuestion(prompt, options)
+        ? 'Look closely at each picture and pick the right letter.'
+        : effectiveDiagram.caption;
     return (
       <div className="p-3 sm:p-4 rounded-2xl bg-[#FAF8FF] border border-[#E2D6F8] space-y-2">
         {showSourceBadge && badgeEl}
         <div
           className="w-full max-w-[560px] mx-auto rounded-xl overflow-hidden bg-white shadow-xs [&_svg]:w-full [&_svg]:h-auto [&_svg]:block"
           role="img"
-          aria-label={effectiveDiagram.altText || effectiveDiagram.caption || 'Question diagram'}
+          aria-label={effectiveDiagram.altText || cleanCaption || 'Question diagram'}
           dangerouslySetInnerHTML={{ __html: safeSvg }}
         />
-        {effectiveDiagram.caption && (
-          <p className="text-[11px] font-bold text-[#64587A] text-center">{effectiveDiagram.caption}</p>
+        {cleanCaption && (
+          <p className="text-[11px] font-bold text-[#64587A] text-center">{cleanCaption}</p>
         )}
       </div>
     );
